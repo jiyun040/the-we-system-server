@@ -353,6 +353,19 @@ def employee_detail(request, user_id):
             value = Decimal("0")
         setattr(user, internal, value)
         updated.append(internal)
+    if "retiredAt" in data:
+        value = data.get("retiredAt")
+        if value in (None, ""):
+            user.retired_at = None
+        else:
+            try:
+                user.retired_at = date.fromisoformat(str(value).strip())
+            except ValueError as exc:
+                raise ApiError("퇴사일은 YYYY-MM-DD 형식이어야 합니다.") from exc
+        updated.append("retired_at")
+    if "retirementReason" in data:
+        user.retirement_reason = str(data.get("retirementReason") or "").strip()
+        updated.append("retirement_reason")
     password = str(data.get("password") or "").strip()
     if password:
         user.set_password(password)

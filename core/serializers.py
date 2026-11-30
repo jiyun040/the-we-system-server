@@ -29,6 +29,8 @@ def user_data(user):
             else None
         ),
         "leaveBalanceAdjustment": float(user.leave_balance_adjustment),
+        "retiredAt": iso_date(user.retired_at),
+        "retirementReason": user.retirement_reason,
     }
 
 

@@ -82,6 +82,8 @@ class User(AbstractUser):
         decimal_places=1,
         default=0,
     )
+    retired_at = models.DateField(null=True, blank=True)
+    retirement_reason = models.TextField(blank=True)
 
     @property
     def display_name(self):
