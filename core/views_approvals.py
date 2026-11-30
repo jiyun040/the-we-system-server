@@ -53,7 +53,14 @@ def can_read(user, document):
         return True
     if document.drafter_id == user.id:
         return True
-    if document.steps.filter(approver=user).exists():
+    # ``document_queryset`` prefetches steps for bootstrap.  Calling
+    # ``filter(...).exists()`` here bypasses that cache and runs one query per
+    # document, which becomes very noticeable as the approval history grows.
+    prefetched_steps = getattr(document, "_prefetched_objects_cache", {}).get("steps")
+    if prefetched_steps is not None:
+        if any(step.approver_id == user.id for step in prefetched_steps):
+            return True
+    elif document.steps.filter(approver=user).exists():
         return True
     department = user.department.name if user.department else ""
     if document.department_visible and department == document.department_name:
