@@ -146,10 +146,11 @@ def board_data(post):
         "createdAt": post.created_at.isoformat(),
         "updatedAt": post.updated_at.isoformat(),
         "roomId": post.room_id,
+        "userIds": post.user_ids or [],
     }
 
 
-def board_fields(data):
+def board_fields(data, include_user_ids=True):
     require_fields(data, ["title", "content"])
     title = str(data["title"]).strip()
     content = str(data["content"]).strip()
@@ -175,7 +176,17 @@ def board_fields(data):
         if not name or not decoded or len(decoded) > 10 * 1024 * 1024:
             raise ApiError("첨부파일은 각 10MB 이하로 등록해 주세요.")
         attachments.append({"name": name, "base64Data": encoded, "mimeType": str(item.get("mimeType") or "application/octet-stream")[:120]})
-    return {"title": title, "content": content, "department": department, "attachments": attachments}
+    fields = {"title": title, "content": content, "department": department, "attachments": attachments}
+    if include_user_ids or "userIds" in data:
+        raw_user_ids = data.get("userIds") or []
+        if not isinstance(raw_user_ids, list):
+            raise ApiError("userIds는 배열이어야 합니다.")
+        fields["user_ids"] = [str(value).strip() for value in raw_user_ids if str(value).strip()]
+    return fields
+
+
+def board_can_view_all(user):
+    return bool(user.is_staff or user.is_superuser or user.username == "ceo" or "대표" in (user.position or ""))
 
 
 @endpoint(["GET", "POST"])
@@ -185,14 +196,19 @@ def board_posts(request):
         room_id = request.GET.get("roomId")
         if room_id:
             room_query = SharedRoom.objects.filter(pk=room_id)
-            if not request.api_user.is_staff:
+            if not board_can_view_all(request.api_user):
                 room_query = room_query.filter(Q(members=request.api_user) | Q(creator=request.api_user))
             room = room_query.first()
             if room is None:
                 raise ApiError("자료공유 방을 찾을 수 없습니다.", status=403)
             rows = rows.filter(room=room)
-        elif not request.api_user.is_staff:
-            rows = rows.filter(room__isnull=True)
+        elif not board_can_view_all(request.api_user):
+            rows = rows.filter(room__isnull=True).filter(
+                Q(author=request.api_user)
+                | Q(user_ids__contains=[request.api_user.username])
+                | Q(department=request.api_user.department)
+                | Q(department__isnull=True)
+            )
         department_name = str(request.GET.get("department") or "").strip()
         if department_name == "전체":
             rows = rows.filter(department__isnull=True)
@@ -208,7 +224,7 @@ def board_posts(request):
         room = room_query.first()
         if room is None:
             raise ApiError("자료공유 방에 접근할 수 없습니다.", status=403)
-    post = BoardPost.objects.create(author=request.api_user, room=room, **board_fields(data))
+    post = BoardPost.objects.create(author=request.api_user, room=room, **board_fields(data, include_user_ids=True))
     if room is not None:
         recipients = set(room.members.values_list("id", flat=True))
         recipients.add(room.creator_id)
@@ -234,7 +250,7 @@ def board_post_detail(request, post_id):
     if request.method == "DELETE":
         post.delete()
         return HttpResponse(status=204)
-    fields = board_fields(parse_json(request))
+    fields = board_fields(parse_json(request), include_user_ids=False)
     for key, value in fields.items():
         setattr(post, key, value)
     post.save()

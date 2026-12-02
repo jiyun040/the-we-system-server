@@ -321,6 +321,7 @@ class BoardPost(models.Model):
     author = models.ForeignKey(User, on_delete=models.PROTECT, related_name="board_posts")
     room = models.ForeignKey("SharedRoom", null=True, blank=True, on_delete=models.CASCADE, related_name="posts")
     attachments = models.JSONField(default=list, blank=True)
+    user_ids = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
