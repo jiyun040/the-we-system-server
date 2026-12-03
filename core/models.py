@@ -329,6 +329,19 @@ class BoardPost(models.Model):
         ordering = ["-created_at", "-id"]
 
 
+class AttendanceRecord(models.Model):
+    year = models.PositiveSmallIntegerField()
+    month = models.PositiveSmallIntegerField()
+    employee = models.ForeignKey(User, on_delete=models.PROTECT, related_name="attendance_records")
+    day = models.PositiveSmallIntegerField()
+    code = models.CharField(max_length=50)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["employee__first_name", "employee__username", "day"]
+        constraints = [models.UniqueConstraint(fields=["year", "month", "employee", "day"], name="unique_attendance_monthly_record")]
+
+
 class SharedRoom(models.Model):
     name = models.CharField(max_length=100)
     creator = models.ForeignKey(User, on_delete=models.PROTECT, related_name="shared_rooms_created")
