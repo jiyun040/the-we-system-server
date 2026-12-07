@@ -230,10 +230,16 @@ def employees(request):
             raise ApiError("관리자 권한이 필요합니다.", status=403, code="permission_denied")
         data = parse_json(request)
         fields = {key: str(data.get(key) or "").strip() for key in (
-            "id", "password", "name", "department", "position", "hireDate"
+            "id", "password", "name", "department", "affiliation", "position", "hireDate"
         )}
         is_intern = fields["position"] == "실습"
-        require_fields(fields, (key for key in fields if key != "hireDate" or not is_intern))
+        require_fields(
+            fields,
+            (
+                key for key in fields
+                if key not in {"hireDate", "affiliation"} or not is_intern
+            ),
+        )
         if is_intern:
             hire_date = None
         else:
@@ -246,8 +252,8 @@ def employees(request):
         department, _ = Department.get_or_create_at_end(fields["department"])
         user = User.objects.create_user(
             username=fields["id"], password=fields["password"], first_name=fields["name"],
-            department=department, position=fields["position"],
-            hire_date=hire_date,
+            department=department, affiliation=fields["affiliation"],
+            position=fields["position"], hire_date=hire_date,
             annual_leave_days=parse_leave_value(data, "annualLeaveDays"),
             monthly_leave_days=parse_leave_value(data, "monthlyLeaveDays"),
             leave_balance_adjustment=(
@@ -323,6 +329,9 @@ def employee_detail(request, user_id):
         require_fields({"department": department_name}, ["department"])
         user.department, _ = Department.get_or_create_at_end(department_name)
         updated.append("department")
+    if "affiliation" in data:
+        user.affiliation = str(data["affiliation"] or "").strip()
+        updated.append("affiliation")
     if "position" in data:
         user.position = str(data["position"] or "").strip()
         updated.append("position")

@@ -14,6 +14,7 @@ def user_data(user):
         "id": user.username,
         "name": user.display_name,
         "department": user.department.name if user.department else "",
+        "affiliation": user.affiliation,
         "position": user.position,
         "hireDate": iso_date(user.hire_date),
         "isAdmin": user.is_staff,
