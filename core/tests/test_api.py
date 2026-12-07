@@ -1627,3 +1627,55 @@ class ApiFlowTests(TestCase):
     def test_protected_endpoint_rejects_anonymous_requests(self):
         response = self.client.get("/api/v1/organization/employees")
         self.assertEqual(response.status_code, 401)
+
+
+class EmployeeAffiliationAndMonthlyAttendanceTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", verbosity=0)
+
+    def setUp(self):
+        response = self.client.post(
+            "/api/v1/auth/login",
+            data=json.dumps({"id": "edu_manager", "password": "1234"}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.headers = {"HTTP_AUTHORIZATION": f"Bearer {response.json()['token']}"}
+
+    def test_affiliation_update_persists_in_bootstrap(self):
+        response = self.client.patch(
+            "/api/v1/organization/employees/edu_teacher",
+            data=json.dumps({"affiliation": "현장직"}),
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["user"]["affiliation"], "현장직")
+        bootstrap = self.client.get("/api/v1/bootstrap", **self.headers).json()
+        account = next(a for a in bootstrap["accounts"] if a["id"] == "edu_teacher")
+        self.assertEqual(account["affiliation"], "현장직")
+
+    def test_monthly_attendance_group_filters_by_affiliation(self):
+        User.objects.filter(username="edu_teacher").update(affiliation="현장직")
+        for employee_id in ("edu_teacher", "edu_manager"):
+            saved = self.client.put(
+                "/api/v1/attendance/monthly",
+                data=json.dumps({
+                    "year": 2026, "month": 3, "employeeId": employee_id,
+                    "day": 2, "code": "연",
+                }),
+                content_type="application/json",
+                **self.headers,
+            )
+            self.assertEqual(saved.status_code, 200, saved.content)
+        response = self.client.get(
+            "/api/v1/attendance/monthly",
+            {"year": 2026, "month": 3, "group": "현장직"},
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(
+            [record["employeeId"] for record in response.json()["records"]],
+            ["edu_teacher"],
+        )

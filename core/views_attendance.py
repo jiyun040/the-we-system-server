@@ -45,7 +45,7 @@ def monthly_attendance(request):
         else:
             rows = AttendanceRecord.objects.filter(year=year, month=month).select_related("employee", "employee__department")
             if group != "전체":
-                rows = rows.filter(employee__department__name=group)
+                rows = rows.filter(employee__affiliation=group)
         return JsonResponse({"year": year, "month": month, "records": [record_data(row) for row in rows]})
 
     if not can_manage(request.api_user):
