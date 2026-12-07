@@ -343,6 +343,27 @@ class AttendanceRecord(models.Model):
         constraints = [models.UniqueConstraint(fields=["year", "month", "employee", "day"], name="unique_attendance_monthly_record")]
 
 
+class AttendanceArchive(models.Model):
+    """연간 근태관리 기록부 보관본. 보관 시점의 직원·근태 코드를 그대로 저장한다."""
+
+    year = models.PositiveSmallIntegerField()
+    group = models.CharField(max_length=50, default="전체")
+    snapshot = models.JSONField(default=dict)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="attendance_archives",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-year", "group"]
+        constraints = [models.UniqueConstraint(fields=["year", "group"], name="unique_attendance_archive_year_group")]
+
+
 class SharedRoom(models.Model):
     name = models.CharField(max_length=100)
     creator = models.ForeignKey(User, on_delete=models.PROTECT, related_name="shared_rooms_created")

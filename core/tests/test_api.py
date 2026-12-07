@@ -1679,3 +1679,68 @@ class EmployeeAffiliationAndMonthlyAttendanceTests(TestCase):
             [record["employeeId"] for record in response.json()["records"]],
             ["edu_teacher"],
         )
+
+
+class AttendanceArchiveTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_demo", verbosity=0)
+
+    def login(self, username):
+        response = self.client.post(
+            "/api/v1/auth/login",
+            data=json.dumps({"id": username, "password": "1234"}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        return {"HTTP_AUTHORIZATION": f"Bearer {response.json()['token']}"}
+
+    def snapshot(self, code="사"):
+        return {
+            "employees": [{"id": "edu_teacher", "name": "교사", "position": "사원"}],
+            "months": {"1": {"days": 2, "codes": {"edu_teacher": [code, "휴"]}}},
+        }
+
+    def test_archive_create_list_detail_overwrite_and_delete(self):
+        headers = self.login("edu_manager")
+        created = self.client.post(
+            "/api/v1/attendance/archives",
+            data=json.dumps({"year": 2026, "group": "전체", "snapshot": self.snapshot()}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        archive_id = created.json()["id"]
+
+        overwritten = self.client.post(
+            "/api/v1/attendance/archives",
+            data=json.dumps({"year": 2026, "group": "전체", "snapshot": self.snapshot("연")}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(overwritten.status_code, 200, overwritten.content)
+        self.assertEqual(overwritten.json()["id"], archive_id)
+
+        listed = self.client.get("/api/v1/attendance/archives", **headers).json()["items"]
+        self.assertEqual([(item["year"], item["group"]) for item in listed], [(2026, "전체")])
+        self.assertNotIn("snapshot", listed[0])
+
+        detail = self.client.get(f"/api/v1/attendance/archives/{archive_id}", **headers)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["snapshot"]["months"]["1"]["codes"]["edu_teacher"], ["연", "휴"])
+
+        deleted = self.client.delete(f"/api/v1/attendance/archives/{archive_id}", **headers)
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/attendance/archives", **headers).json()["items"], [])
+
+    def test_archive_requires_manager_and_valid_snapshot(self):
+        employee = self.login("edu_teacher")
+        self.assertEqual(self.client.get("/api/v1/attendance/archives", **employee).status_code, 403)
+        manager = self.login("edu_manager")
+        invalid = self.client.post(
+            "/api/v1/attendance/archives",
+            data=json.dumps({"year": 2026, "snapshot": {"months": {"13": {}}, "employees": []}}),
+            content_type="application/json",
+            **manager,
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.content)

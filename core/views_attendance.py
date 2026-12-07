@@ -3,7 +3,7 @@ from calendar import monthrange
 from django.http import JsonResponse
 
 from .api import ApiError, endpoint, parse_json, require_fields
-from .models import AttendanceRecord, User
+from .models import AttendanceArchive, AttendanceRecord, User
 
 GROUPS = {"전체", "우리기술 본사", "현장직", "더우리기술"}
 
@@ -64,3 +64,64 @@ def monthly_attendance(request):
         raise ApiError("근태 코드를 확인해 주세요.")
     record, _ = AttendanceRecord.objects.update_or_create(year=year, month=month, employee=employee, day=day, defaults={"code": code})
     return JsonResponse({"success": True, "record": record_data(record, include_employee=False)})
+
+
+def archive_data(archive, include_snapshot=False):
+    data = {
+        "id": archive.id,
+        "year": archive.year,
+        "group": archive.group,
+        "createdBy": archive.created_by.display_name if archive.created_by else "",
+        "createdAt": archive.created_at.isoformat(),
+        "updatedAt": archive.updated_at.isoformat(),
+    }
+    if include_snapshot:
+        data["snapshot"] = archive.snapshot
+    return data
+
+
+def validate_archive_snapshot(snapshot):
+    if not isinstance(snapshot, dict):
+        raise ApiError("보관할 기록부 데이터를 확인해 주세요.")
+    employees = snapshot.get("employees")
+    months = snapshot.get("months")
+    if not isinstance(employees, list) or not isinstance(months, dict):
+        raise ApiError("보관할 기록부 데이터를 확인해 주세요.")
+    for key, value in months.items():
+        if str(key) not in {str(month) for month in range(1, 13)} or not isinstance(value, dict):
+            raise ApiError("보관할 기록부의 월 정보를 확인해 주세요.")
+    return snapshot
+
+
+@endpoint(["GET", "POST"])
+def attendance_archives(request):
+    if not can_manage(request.api_user):
+        raise ApiError("관리자 권한이 필요합니다.", status=403, code="permission_denied")
+    if request.method == "GET":
+        return JsonResponse({"items": [archive_data(item) for item in AttendanceArchive.objects.select_related("created_by")]})
+    data = parse_json(request)
+    require_fields(data, ["year", "snapshot"])
+    year, _, _ = validate_period(data.get("year"), 1)
+    group = str(data.get("group") or "전체").strip()
+    if group not in GROUPS:
+        raise ApiError("group 값을 확인해 주세요.")
+    snapshot = validate_archive_snapshot(data.get("snapshot"))
+    archive, created = AttendanceArchive.objects.update_or_create(
+        year=year,
+        group=group,
+        defaults={"snapshot": snapshot, "created_by": request.api_user},
+    )
+    return JsonResponse(archive_data(archive), status=201 if created else 200)
+
+
+@endpoint(["GET", "DELETE"])
+def attendance_archive_detail(request, archive_id):
+    if not can_manage(request.api_user):
+        raise ApiError("관리자 권한이 필요합니다.", status=403, code="permission_denied")
+    archive = AttendanceArchive.objects.select_related("created_by").filter(pk=archive_id).first()
+    if archive is None:
+        raise ApiError("보관된 근태관리 기록부를 찾을 수 없습니다.", status=404, code="not_found")
+    if request.method == "DELETE":
+        archive.delete()
+        return JsonResponse({"deleted": archive_id})
+    return JsonResponse(archive_data(archive, include_snapshot=True))
