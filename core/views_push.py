@@ -1,8 +1,9 @@
 import hashlib
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 
-from django.db import transaction
+from django.db import close_old_connections, connection, transaction
 from django.http import JsonResponse
 
 from .api import ApiError, endpoint, parse_json
@@ -10,6 +11,8 @@ from .models import DevicePushToken
 
 
 logger = logging.getLogger(__name__)
+
+_push_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="push")
 
 
 @endpoint(["POST", "DELETE"])
@@ -23,10 +26,6 @@ def device_tokens(request):
     if request.method == "DELETE":
         DevicePushToken.objects.filter(user=request.api_user, token_hash=token_hash).delete()
         return JsonResponse({"deleted": True})
-    # Web FCM tokens can rotate while older browser registrations remain valid.
-    # Keep the most recently registered web token for this user so one event
-    # does not notify the same browser repeatedly. Mobile users may have more
-    # than one phone, so their tokens are kept independently.
     with transaction.atomic():
         DevicePushToken.objects.update_or_create(
             token_hash=token_hash,
@@ -54,8 +53,6 @@ def notify_users(user_ids, title, body, *, route="/"):
 
             if not firebase_admin._apps:
                 firebase_admin.initialize_app(credentials.Certificate(credentials_path))
-            # A token can be registered more than once (including under different
-            # accounts after reinstall/login). Firebase must receive each token once.
             devices = list(
                 DevicePushToken.objects.filter(
                     user_id__in=user_ids, user__is_active=True
@@ -63,9 +60,6 @@ def notify_users(user_ids, title, body, *, route="/"):
             )
             if not devices:
                 return
-            # A web notification payload is displayed automatically by FCM. The
-            # web service worker also displays it with the app icon, so send web
-            # messages as data only and let the worker own the notification.
             for platform in ("web", "mobile"):
                 tokens = list(dict.fromkeys(
                     token for token, device_platform in devices
@@ -85,4 +79,17 @@ def notify_users(user_ids, title, body, *, route="/"):
         except Exception:
             logger.exception("푸시 알림을 전송하지 못했습니다")
 
-    transaction.on_commit(send)
+    def send_in_background():
+        close_old_connections()
+        try:
+            send()
+        finally:
+            connection.close()
+
+    def enqueue():
+        try:
+            _push_executor.submit(send_in_background)
+        except RuntimeError:
+            send()
+
+    transaction.on_commit(enqueue)
