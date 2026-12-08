@@ -91,7 +91,35 @@ def attachment_data(attachment):
     }
 
 
-def document_data(document):
+def attachment_summary_data(attachment):
+    # 목록용: 파일 본문 대신 크기만 보낸다. 본문은 문서 상세 조회로 받는다.
+    length = getattr(attachment, "data_length", None)
+    if length is None:
+        length = len(attachment.base64_data or "")
+    return {
+        "name": attachment.name,
+        "mimeType": attachment.mime_type,
+        "base64Data": "",
+        "size": length * 3 // 4,
+    }
+
+
+def summary_form_fields(form_fields):
+    # 자재 사진처럼 data URL로 저장된 큰 값은 목록 응답에서 뺀다.
+    return {
+        key: "" if isinstance(value, str) and value.startswith("data:") else value
+        for key, value in (form_fields or {}).items()
+    }
+
+
+def document_summary_data(document):
+    """bootstrap 목록용 문서 데이터. 첨부 본문과 사진 데이터는 제외한다."""
+    data = document_data(document, include_payload=False)
+    data["detailOmitted"] = True
+    return data
+
+
+def document_data(document, include_payload=True):
     return {
         "id": document.public_id,
         "title": document.title,
@@ -118,12 +146,16 @@ def document_data(document):
         "viewers": document.viewers,
         "publicReceivers": document.public_receivers,
         "linkedDocuments": document.linked_documents,
-        "attachments": [attachment_data(item) for item in document.attachments.all()],
+        "attachments": [
+            attachment_data(item) if include_payload else attachment_summary_data(item)
+            for item in document.attachments.all()
+        ],
         "documentLayout": document.document_layout,
-        "formFields": document.form_fields,
+        "formFields": document.form_fields if include_payload else summary_form_fields(document.form_fields),
         "lineItems": document.line_items,
         "steps": [step_data(item) for item in document.steps.all()],
         "histories": [history_data(item) for item in document.histories.all()],
+        "updatedAt": document.updated_at.isoformat() if document.updated_at else "",
     }
 
 

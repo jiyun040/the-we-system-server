@@ -1,7 +1,10 @@
+from django.db.models import Prefetch
+from django.db.models.functions import Length
 from django.http import JsonResponse
 
 from .api import endpoint
 from .models import (
+    ApprovalAttachment,
     ApprovalFormTemplate,
     Department,
     LeaveRequest,
@@ -9,7 +12,7 @@ from .models import (
     User,
 )
 from .serializers import (
-    document_data,
+    document_summary_data,
     form_data,
     leave_data,
     notice_data,
@@ -32,7 +35,20 @@ def bootstrap(request):
     )
     forms = list(ApprovalFormTemplate.objects.all())
     frequent_forms = frequent_forms_for_user(user)
-    documents = [document for document in document_queryset() if can_read(user, document)]
+    # 첨부 본문(base64)은 DB에서 읽지도 않고 길이만 계산한다.
+    summary_attachments = Prefetch(
+        "attachments",
+        queryset=ApprovalAttachment.objects.defer("base64_data").annotate(
+            data_length=Length("base64_data")
+        ),
+    )
+    documents = [
+        document
+        for document in document_queryset()
+        .prefetch_related(None)
+        .prefetch_related("steps", "histories", summary_attachments)
+        if can_read(user, document)
+    ]
     leaves = LeaveRequest.objects.select_related(
         "user", "user__department", "registered_by"
     )
@@ -54,7 +70,7 @@ def bootstrap(request):
             ],
             "formTemplates": [form_data(form) for form in forms],
             "disabledFormTemplateIds": [form.slug for form in forms if not form.is_enabled],
-            "documents": [document_data(document) for document in documents],
+            "documents": [document_summary_data(document) for document in documents],
             "restrictedDocumentIds": [
                 document.public_id for document in documents if not document.department_visible
             ],
