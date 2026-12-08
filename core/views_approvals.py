@@ -1,10 +1,11 @@
 import base64
 import binascii
+import json
 import uuid
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 
@@ -68,6 +69,25 @@ def can_read(user, document):
     labels = {user.username, user.display_name, department}
     audience = set(document.receivers + document.references + document.viewers)
     return bool(labels & audience)
+
+
+def _json_string_patterns(value):
+    return {json.dumps(value, ensure_ascii=False), json.dumps(value)}
+
+
+def readable_documents_q(user):
+    if user.is_staff:
+        return None
+    department = user.department.name if user.department else ""
+    condition = Q(drafter_id=user.id) | Q(
+        Exists(ApprovalStep.objects.filter(document=OuterRef("pk"), approver_id=user.id))
+    )
+    condition |= Q(department_visible=True, department_name=department)
+    for label in {user.username, user.display_name, department}:
+        for pattern in _json_string_patterns(label):
+            for field in ("receivers", "references", "viewers"):
+                condition |= Q(**{f"{field}__icontains": pattern})
+    return condition
 
 
 def history(document, actor, description, category="결재문서 변경"):

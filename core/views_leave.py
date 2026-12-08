@@ -1,8 +1,10 @@
+import json
 import uuid
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
 
@@ -153,6 +155,15 @@ def can_view_leave(user, leave):
         isinstance(step, dict) and step.get("userId") == user.username
         for step in (leave.approval_line or [])
     )
+
+
+def viewable_leaves_q(user):
+    if user.is_staff or user.username == "ceo":
+        return None
+    condition = Q(user_id=user.pk)
+    for pattern in {json.dumps(user.username, ensure_ascii=False), json.dumps(user.username)}:
+        condition |= Q(approval_line__icontains=pattern)
+    return condition
 
 
 def entitlement_for_service_year(policy, service_year):

@@ -19,13 +19,18 @@ from .serializers import (
     settings_data,
     user_data,
 )
-from .views_approvals import can_read, document_queryset, frequent_forms_for_user
-from .views_leave import can_view_leave
-from .views_notices import purge_expired_drafts, visible_notices
+from .views_approvals import (
+    can_read,
+    document_queryset,
+    frequent_forms_for_user,
+    readable_documents_q,
+)
+from .views_leave import can_view_leave, viewable_leaves_q
+from .views_notices import purge_expired_drafts_periodically, visible_notices
 
 @endpoint(["GET"])
 def bootstrap(request):
-    purge_expired_drafts()
+    purge_expired_drafts_periodically()
     user = request.api_user
     accounts = (
         User.objects.select_related("department")
@@ -42,16 +47,22 @@ def bootstrap(request):
             data_length=Length("base64_data")
         ),
     )
-    documents = [
-        document
-        for document in document_queryset()
+    document_rows = (
+        document_queryset()
         .prefetch_related(None)
         .prefetch_related("steps", "histories", summary_attachments)
-        if can_read(user, document)
-    ]
+    )
+    # 일반 계정은 관계있을 수 있는 문서만 DB에서 먼저 고르고, 최종 판단은 can_read로 한다.
+    readable = readable_documents_q(user)
+    if readable is not None:
+        document_rows = document_rows.filter(readable)
+    documents = [document for document in document_rows if can_read(user, document)]
     leaves = LeaveRequest.objects.select_related(
         "user", "user__department", "registered_by"
     )
+    viewable = viewable_leaves_q(user)
+    if viewable is not None:
+        leaves = leaves.filter(viewable)
     leaves = [leave for leave in leaves if can_view_leave(user, leave)]
     setting = PortalSetting.load()
     departments = list(

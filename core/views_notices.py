@@ -1,5 +1,7 @@
 import base64
 import binascii
+import threading
+import time
 from datetime import timedelta
 from urllib.parse import quote
 
@@ -22,6 +24,24 @@ MAX_ATTACHMENTS = 10
 
 def purge_expired_drafts():
     Notice.objects.filter(is_draft=True, updated_at__lte=timezone.now() - DRAFT_LIFETIME).delete()
+
+
+BOOTSTRAP_PURGE_INTERVAL_SECONDS = 10 * 60
+_last_bootstrap_purge = None
+_bootstrap_purge_lock = threading.Lock()
+
+
+def purge_expired_drafts_periodically():
+    global _last_bootstrap_purge
+    now = time.monotonic()
+    with _bootstrap_purge_lock:
+        if (
+            _last_bootstrap_purge is not None
+            and now - _last_bootstrap_purge < BOOTSTRAP_PURGE_INTERVAL_SECONDS
+        ):
+            return
+        _last_bootstrap_purge = now
+    purge_expired_drafts()
 
 
 def visible_notices(user):
