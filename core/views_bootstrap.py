@@ -93,6 +93,11 @@ def bootstrap(request):
             "acknowledgedLeaveRequestIds": [
                 leave.public_id for leave in leaves if leave.acknowledged
             ],
+            "acknowledgedLeaveRejectionIds": [
+                leave.public_id
+                for leave in leaves
+                if user.username in (leave.rejection_acknowledged_by or [])
+            ],
             "settings": settings_data(setting),
         }
     )

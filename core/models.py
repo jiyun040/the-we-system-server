@@ -267,6 +267,8 @@ class LeaveRequest(models.Model):
         User, null=True, blank=True, on_delete=models.SET_NULL, related_name="registered_leave_requests"
     )
     acknowledged = models.BooleanField(default=False)
+    # 반려 알림을 확인해 대시보드에서 닫은 계정의 username 목록.
+    rejection_acknowledged_by = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

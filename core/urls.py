@@ -74,4 +74,9 @@ urlpatterns = [
     path("leave/requests/<str:leave_id>/reject", views_leave.act_on_leave, {"action": "reject"}, name="leave-reject"),
     path("leave/requests/<str:leave_id>/cancel", views_leave.cancel_leave, name="leave-cancel"),
     path("leave/requests/<str:leave_id>/acknowledge", views_leave.acknowledge_leave, name="leave-acknowledge"),
+    path(
+        "leave/requests/<str:leave_id>/acknowledge-rejection",
+        views_leave.acknowledge_leave_rejection,
+        name="leave-acknowledge-rejection",
+    ),
 ]

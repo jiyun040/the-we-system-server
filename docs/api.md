@@ -124,6 +124,7 @@
 | POST | `/leave/requests/{leaveId}/reject` | 관리자 | 반려 |
 | POST | `/leave/requests/{leaveId}/cancel` | 신청자/관리자 | 신청 취소 |
 | POST | `/leave/requests/{leaveId}/acknowledge` | 신청자 | 승인 확인 처리 |
+| POST | `/leave/requests/{leaveId}/acknowledge-rejection` | 휴가 열람 가능자 | 반려 알림 확인 처리(계정별). bootstrap의 `acknowledgedLeaveRejectionIds`에 반영 |
 
 휴가 신청 요청:
 

@@ -518,6 +518,24 @@ def cancel_leave(request, leave_id):
 
 
 @endpoint(["POST"], dev_fallback=True)
+@transaction.atomic
+def acknowledge_leave_rejection(request, leave_id):
+    """반려된 휴가 알림을 현재 계정에서만 확인 처리한다."""
+    user = request.api_user
+    leave = LeaveRequest.objects.select_for_update().filter(public_id=leave_id).first()
+    if leave is None or not can_view_leave(user, leave):
+        raise ApiError("휴가 신청을 찾을 수 없습니다.", status=404, code="not_found")
+    if leave.status != LeaveRequest.Status.REJECTED:
+        raise ApiError("반려된 휴가만 확인할 수 있습니다.", status=400, code="invalid_status")
+    acknowledged_by = list(leave.rejection_acknowledged_by or [])
+    if user.username not in acknowledged_by:
+        acknowledged_by.append(user.username)
+        leave.rejection_acknowledged_by = acknowledged_by
+        leave.save(update_fields=["rejection_acknowledged_by"])
+    return JsonResponse(leave_data(leave))
+
+
+@endpoint(["POST"], dev_fallback=True)
 def acknowledge_leave(request, leave_id):
     leave = queryset().filter(public_id=leave_id, user=request.api_user).first()
     if leave is None:
