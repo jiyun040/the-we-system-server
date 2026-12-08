@@ -150,6 +150,17 @@ if PDAM_DB_NAME:
         "OPTIONS": {"charset": "utf8mb4", "init_command": "SET sql_mode='STRICT_TRANS_TABLES'"},
     }
 
+# 첫 번째 해셔로 새 비밀번호를 저장한다. 기존 PBKDF2 비밀번호도 계속 확인되며,
+# 사용자가 다음에 로그인하면 Django가 자동으로 Argon2로 다시 저장한다.
+PASSWORD_HASHERS = [
+    "core.hashers.TheWeArgon2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher",
+    "django.contrib.auth.hashers.Argon2PasswordHasher",
+    "django.contrib.auth.hashers.BCryptSHA256PasswordHasher",
+    "django.contrib.auth.hashers.ScryptPasswordHasher",
+]
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
