@@ -298,6 +298,26 @@ class ApiFlowTests(TestCase):
         )
         self.assertEqual(leave_calendar_dates(office_leave), ["2026-09-04"])
 
+    def test_shared_calendar_shows_saturday_leave_for_field_operation_team(self):
+        field_department = Department.objects.create(name="현장 운영팀")
+        field_user = User.objects.create_user(
+            username="field-operation-calendar", password="1234",
+            first_name="현장운영직원", department=field_department,
+        )
+        LeaveRequest.objects.create(
+            public_id="FIELD-OPERATION-SATURDAY",
+            user=field_user, leave_type="연차", start_date=date(2026, 9, 5),
+            end_date=date(2026, 9, 5), days=1, status=LeaveRequest.Status.APPROVED,
+        )
+        token = self.login("field-operation-calendar")
+
+        events = self.client.get(
+            "/api/v1/calendar/events", **self.headers(token)
+        ).json()["events"]
+
+        leave = next(item for item in events if item["id"] == "leave-FIELD-OPERATION-SATURDAY")
+        self.assertEqual(leave["visibleDates"], ["2026-09-05"])
+
     def test_health_and_current_flutter_compatibility_endpoint(self):
         self.assertEqual(self.client.get("/api/v1/health").json(), {"status": "ok"})
         response = self.client.get("/approvals/dashboard")

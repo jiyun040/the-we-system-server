@@ -11,6 +11,7 @@ from django.db.models import Q
 from .api import ApiError, endpoint, parse_json, require_fields
 from .models import BoardPost, Department, LeaveRequest, SharedCalendarEvent, SharedRoom, User
 from .parsing import parse_iso_date
+from .views_leave import works_saturday
 from .views_push import notify_users
 
 
@@ -59,7 +60,7 @@ def can_manage_calendar_event(user, event):
 
 def leave_calendar_dates(leave):
     """Return the workdays shown for an approved leave on the shared calendar."""
-    field_team = bool(leave.user.department and leave.user.department.name == "현장팀")
+    field_team = works_saturday(leave.user)
     dates = []
     current = leave.start_date
     while current <= leave.end_date:

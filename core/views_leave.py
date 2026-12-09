@@ -32,6 +32,12 @@ def parse_days(value):
     return days
 
 
+def works_saturday(user):
+    """현장 부서(이름에 '현장' 포함)는 토요일도 근무일로 본다."""
+    department_name = user.department.name if user.department else ""
+    return "현장" in "".join(department_name.split())
+
+
 def normalized_leave_days(leave_type, start, end, submitted_days, target):
     parse_days(submitted_days)
     if leave_type == "반차":
@@ -41,8 +47,7 @@ def normalized_leave_days(leave_type, start, end, submitted_days, target):
                 fields={"endDate": "반차는 하루만 선택할 수 있습니다."},
             )
         return Decimal("0.5")
-    department_name = target.department.name if target.department else ""
-    includes_saturday = "현장" in "".join(department_name.split())
+    includes_saturday = works_saturday(target)
     workdays = sum(
         1
         for offset in range((end - start).days + 1)
