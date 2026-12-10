@@ -1,4 +1,5 @@
 import base64
+import logging
 import os
 import urllib.parse
 import urllib.request
@@ -14,6 +15,8 @@ from .parsing import parse_iso_date
 from .views_leave import works_saturday
 from .views_push import notify_users
 
+logger = logging.getLogger(__name__)
+_holiday_key_warned = False
 
 
 @endpoint(["GET"])
@@ -21,18 +24,29 @@ def calendar_holidays(request):
     year = request.GET.get("year")
     month = request.GET.get("month")
     service_key = os.environ.get("DATA_GO_KR_SERVICE_KEY", "")
-    if not year or not month or not service_key:
+    if not service_key:
+        global _holiday_key_warned
+        if not _holiday_key_warned:
+            logger.warning("DATA_GO_KR_SERVICE_KEY가 설정되지 않아 공휴일을 조회하지 않습니다")
+            _holiday_key_warned = True
+        return JsonResponse({"holidays": []})
+    if not year or not month:
         return JsonResponse({"holidays": []})
     params = urllib.parse.urlencode({"serviceKey": service_key, "solYear": year, "solMonth": str(month).zfill(2), "numOfRows": 100, "pageNo": 1})
     try:
         with urllib.request.urlopen("https://apis.data.go.kr/B090041/openapi/service/SpcdeInfoService/getRestDeInfo?" + params, timeout=5) as response:
             root = ET.fromstring(response.read())
+        result_code = root.findtext(".//resultCode") or root.findtext(".//returnReasonCode")
+        if result_code not in (None, "00"):
+            logger.warning("공휴일 API 오류 응답(%s년 %s월): %s", year, month, result_code)
         holidays = []
         for item in root.findall(".//item"):
             if item.findtext("isHoliday") == "Y":
                 holidays.append({"date": item.findtext("locdate", ""), "name": item.findtext("dateName", "")})
         return JsonResponse({"holidays": holidays})
-    except Exception:
+    except Exception as error:
+        # URL에 서비스 키가 포함되므로 예외 메시지 대신 예외 종류만 남긴다.
+        logger.warning("공휴일 API 조회 실패(%s년 %s월): %s", year, month, type(error).__name__)
         return JsonResponse({"holidays": []})
 
 def calendar_data(event):
