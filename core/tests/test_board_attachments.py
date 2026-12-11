@@ -217,7 +217,7 @@ class BoardAttachmentTests(TestCase):
         self.assertEqual([item["name"] for item in post.attachments], ["깨진.txt", "기존.txt"])
 
 
-    # ---- 나눠 올리기(최대 1GB) ----
+    # ---- 나눠 올리기(크기 제한 없음) ----
 
     def start_upload(self, headers, post_id, size, name="도면.zip"):
         return self.client.post(
@@ -267,13 +267,13 @@ class BoardAttachmentTests(TestCase):
         with stored.file.open("rb") as source:
             self.assertEqual(source.read(), b"0123456789")
 
-    def test_chunked_upload_allows_1gb_and_rejects_larger_files(self):
+    def test_chunked_upload_has_no_size_limit_but_rejects_empty_files(self):
         headers = self.login("edu_teacher")
         post = self.create_post(headers)
-        self.assertEqual(self.start_upload(headers, post["id"], 1024 * 1024 * 1024).status_code, 201)
-        too_large = self.start_upload(headers, post["id"], 1024 * 1024 * 1024 + 1)
-        self.assertEqual(too_large.status_code, 400)
-        self.assertIn("1GB", too_large.json()["error"]["message"])
+        self.assertEqual(self.start_upload(headers, post["id"], 50 * 1024 * 1024 * 1024).status_code, 201)
+        empty = self.start_upload(headers, post["id"], 0)
+        self.assertEqual(empty.status_code, 400)
+        self.assertIn("빈 파일", empty.json()["error"]["message"])
 
     def test_chunked_upload_is_limited_to_author_and_ten_files(self):
         headers = self.login("edu_teacher")

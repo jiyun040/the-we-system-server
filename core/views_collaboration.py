@@ -158,8 +158,6 @@ def calendar_event_detail(request, event_id):
 
 
 BOARD_ATTACHMENT_MAX_COUNT = 10
-# 나눠 올리기(업로드 세션)로 받는 파일 한 개의 최대 크기
-BOARD_ATTACHMENT_MAX_BYTES = 1024 * 1024 * 1024
 # 한 번에 올리는 multipart 업로드(이전 앱 버전용)의 최대 크기
 BOARD_MULTIPART_MAX_BYTES = 100 * 1024 * 1024
 BOARD_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
@@ -485,8 +483,8 @@ def board_post_uploads(request, post_id):
         size = int(data.get("size") or 0)
     except (TypeError, ValueError) as exc:
         raise ApiError("파일 크기를 확인해 주세요.", fields={"size": "숫자여야 합니다."}) from exc
-    if size <= 0 or size > BOARD_ATTACHMENT_MAX_BYTES:
-        raise ApiError("첨부파일은 각 1GB 이하로 등록해 주세요.")
+    if size <= 0:
+        raise ApiError("빈 파일은 첨부할 수 없습니다.")
     if post.attachment_files.count() >= BOARD_ATTACHMENT_MAX_COUNT:
         raise ApiError(f"첨부파일은 {BOARD_ATTACHMENT_MAX_COUNT}개까지 등록할 수 있습니다.")
     # 끝내지 못하고 버려진 업로드 조각을 정리한다.
