@@ -1,18 +1,24 @@
 import base64
 import logging
 import os
+import shutil
+from urllib.parse import quote
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import timedelta
 
+from django.conf import settings
+from django.core import signing
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Prefetch, Q
 from django.http import FileResponse, HttpResponse, JsonResponse
+from django.utils import timezone
+from django.utils.http import content_disposition_header
 
 from .api import ApiError, endpoint, parse_json, require_fields
-from .models import BoardAttachment, BoardPost, Department, LeaveRequest, SharedCalendarEvent, SharedRoom, User
+from .models import BoardAttachment, BoardAttachmentUpload, BoardPost, Department, LeaveRequest, SharedCalendarEvent, SharedRoom, User
 from .parsing import parse_iso_date
 from .views_leave import works_saturday
 from .views_push import notify_users
@@ -152,7 +158,15 @@ def calendar_event_detail(request, event_id):
 
 
 BOARD_ATTACHMENT_MAX_COUNT = 10
-BOARD_ATTACHMENT_MAX_BYTES = 100 * 1024 * 1024
+# 나눠 올리기(업로드 세션)로 받는 파일 한 개의 최대 크기
+BOARD_ATTACHMENT_MAX_BYTES = 1024 * 1024 * 1024
+# 한 번에 올리는 multipart 업로드(이전 앱 버전용)의 최대 크기
+BOARD_MULTIPART_MAX_BYTES = 100 * 1024 * 1024
+BOARD_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
+BOARD_UPLOAD_CHUNK_MAX_BYTES = 16 * 1024 * 1024
+BOARD_UPLOAD_STALE_AFTER = timedelta(hours=24)
+BOARD_DOWNLOAD_LINK_MAX_AGE = 300
+BOARD_DOWNLOAD_SALT = "board-attachment-download"
 LEGACY_BOARD_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
 
 
@@ -365,7 +379,7 @@ def board_post_attachments(request, post_id):
     uploaded = request.FILES.get("file")
     if not uploaded:
         raise ApiError("첨부파일을 선택해 주세요.", fields={"file": "필수 항목입니다."})
-    if uploaded.size <= 0 or uploaded.size > BOARD_ATTACHMENT_MAX_BYTES:
+    if uploaded.size <= 0 or uploaded.size > BOARD_MULTIPART_MAX_BYTES:
         raise ApiError("첨부파일은 각 100MB 이하로 등록해 주세요.")
     if post.attachment_files.count() >= BOARD_ATTACHMENT_MAX_COUNT:
         raise ApiError(f"첨부파일은 {BOARD_ATTACHMENT_MAX_COUNT}개까지 등록할 수 있습니다.")
@@ -387,6 +401,19 @@ def board_attachment_detail(request, attachment_id):
             raise ApiError("작성자만 첨부파일을 삭제할 수 있습니다.", status=403, code="permission_denied")
         attachment.delete()
         return HttpResponse(status=204)
+    return board_attachment_file_response(attachment)
+
+
+def board_attachment_file_response(attachment):
+    accel_prefix = settings.PRIVATE_MEDIA_ACCEL_REDIRECT
+    if accel_prefix:
+        # 파일 전송은 nginx가 맡아서 큰 파일도 앱 서버 작업자를 오래 잡지 않는다.
+        if not attachment.file.storage.exists(attachment.file.name):
+            raise ApiError("첨부파일을 찾을 수 없습니다.", status=404, code="not_found")
+        response = HttpResponse(content_type=attachment.mime_type)
+        response["X-Accel-Redirect"] = accel_prefix.rstrip("/") + "/" + quote(attachment.file.name)
+        response["Content-Disposition"] = content_disposition_header(True, attachment.name)
+        return response
     try:
         source = attachment.file.open("rb")
     except FileNotFoundError as exc:
@@ -397,6 +424,144 @@ def board_attachment_detail(request, attachment_id):
         filename=attachment.name,
         content_type=attachment.mime_type,
     )
+
+
+@endpoint(["POST"])
+def board_attachment_download_link(request, attachment_id):
+    """브라우저가 앱 메모리를 거치지 않고 바로 받도록 5분짜리 다운로드 주소를 만든다."""
+    attachment = BoardAttachment.objects.select_related("post", "post__room").filter(pk=attachment_id).first()
+    if attachment is None or not board_post_visible_to(request.api_user, attachment.post):
+        raise ApiError("첨부파일을 찾을 수 없습니다.", status=404, code="not_found")
+    token = signing.dumps({"a": attachment.pk, "u": request.api_user.pk}, salt=BOARD_DOWNLOAD_SALT)
+    return JsonResponse({
+        "url": f"/board/attachments/{attachment.pk}/file?token={quote(token)}",
+        "expiresIn": BOARD_DOWNLOAD_LINK_MAX_AGE,
+    })
+
+
+@endpoint(["GET"], auth=False)
+def board_attachment_file(request, attachment_id):
+    try:
+        payload = signing.loads(
+            request.GET.get("token") or "", salt=BOARD_DOWNLOAD_SALT, max_age=BOARD_DOWNLOAD_LINK_MAX_AGE
+        )
+    except signing.BadSignature as exc:
+        raise ApiError("다운로드 주소가 만료되었습니다. 다시 시도해 주세요.", status=403, code="permission_denied") from exc
+    if payload.get("a") != attachment_id:
+        raise ApiError("다운로드 주소가 올바르지 않습니다.", status=403, code="permission_denied")
+    user = User.objects.filter(pk=payload.get("u"), is_active=True).first()
+    attachment = BoardAttachment.objects.select_related("post", "post__room").filter(pk=attachment_id).first()
+    if user is None or attachment is None or not board_post_visible_to(user, attachment.post):
+        raise ApiError("첨부파일을 찾을 수 없습니다.", status=404, code="not_found")
+    return board_attachment_file_response(attachment)
+
+
+def board_upload_for(request, upload_id):
+    upload = BoardAttachmentUpload.objects.select_related("post").filter(pk=upload_id).first()
+    if upload is None or upload.created_by_id != request.api_user.pk:
+        raise ApiError("업로드 정보를 찾을 수 없습니다. 파일을 다시 올려 주세요.", status=404, code="not_found")
+    return upload
+
+
+def board_upload_data(upload):
+    return {
+        "uploadId": str(upload.pk),
+        "received": upload.received,
+        "size": upload.size,
+        "chunkSize": BOARD_UPLOAD_CHUNK_BYTES,
+    }
+
+
+@endpoint(["POST"])
+def board_post_uploads(request, post_id):
+    """큰 첨부파일을 나눠 올리기 위한 업로드 세션을 만든다."""
+    post = BoardPost.objects.filter(pk=post_id).first()
+    if post is None:
+        raise ApiError("게시글을 찾을 수 없습니다.", status=404, code="not_found")
+    if post.author_id != request.api_user.pk and not request.api_user.is_staff:
+        raise ApiError("작성자만 첨부파일을 등록할 수 있습니다.", status=403, code="permission_denied")
+    data = parse_json(request)
+    try:
+        size = int(data.get("size") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ApiError("파일 크기를 확인해 주세요.", fields={"size": "숫자여야 합니다."}) from exc
+    if size <= 0 or size > BOARD_ATTACHMENT_MAX_BYTES:
+        raise ApiError("첨부파일은 각 1GB 이하로 등록해 주세요.")
+    if post.attachment_files.count() >= BOARD_ATTACHMENT_MAX_COUNT:
+        raise ApiError(f"첨부파일은 {BOARD_ATTACHMENT_MAX_COUNT}개까지 등록할 수 있습니다.")
+    # 끝내지 못하고 버려진 업로드 조각을 정리한다.
+    for stale in BoardAttachmentUpload.objects.filter(updated_at__lt=timezone.now() - BOARD_UPLOAD_STALE_AFTER):
+        stale.delete()
+    upload = BoardAttachmentUpload.objects.create(
+        post=post,
+        created_by=request.api_user,
+        name=(str(data.get("name") or "").strip() or "첨부파일")[:255],
+        mime_type=str(data.get("mimeType") or "application/octet-stream")[:120],
+        size=size,
+    )
+    return JsonResponse(board_upload_data(upload), status=201)
+
+
+@endpoint(["PUT", "DELETE"])
+def board_upload_detail(request, upload_id):
+    upload = board_upload_for(request, upload_id)
+    if request.method == "DELETE":
+        upload.delete()
+        return HttpResponse(status=204)
+    try:
+        offset = int(request.GET.get("offset", ""))
+        length = int(request.META.get("CONTENT_LENGTH") or 0)
+    except ValueError as exc:
+        raise ApiError("offset과 Content-Length를 확인해 주세요.") from exc
+    if length <= 0 or length > BOARD_UPLOAD_CHUNK_MAX_BYTES:
+        raise ApiError("파일 조각 크기를 확인해 주세요.")
+    if offset + length <= upload.received:
+        # 응답을 받지 못해 다시 보낸 조각은 이미 받았으므로 건너뛴다.
+        return JsonResponse(board_upload_data(upload))
+    if offset != upload.received or offset + length > upload.size:
+        payload = {"error": {"code": "upload_offset_mismatch", "message": "업로드 위치가 맞지 않습니다."}}
+        payload.update(board_upload_data(upload))
+        return JsonResponse(payload, status=409)
+    storage = BoardAttachment._meta.get_field("file").storage
+    part_path = storage.path(upload.part_name)
+    os.makedirs(os.path.dirname(part_path), exist_ok=True)
+    written = 0
+    with open(part_path, "ab") as target:
+        target.truncate(upload.received)
+        while written < length:
+            chunk = request.read(min(1024 * 1024, length - written))
+            if not chunk:
+                break
+            target.write(chunk)
+            written += len(chunk)
+    if written != length:
+        with open(part_path, "ab") as target:
+            target.truncate(upload.received)
+        raise ApiError("파일 조각을 끝까지 받지 못했습니다. 다시 시도해 주세요.")
+    upload.received += written
+    upload.save(update_fields=["received", "updated_at"])
+    return JsonResponse(board_upload_data(upload))
+
+
+@endpoint(["POST"])
+def board_upload_complete(request, upload_id):
+    upload = board_upload_for(request, upload_id)
+    if upload.received != upload.size:
+        raise ApiError("파일을 아직 다 받지 못했습니다. 다시 시도해 주세요.")
+    post = upload.post
+    if post.attachment_files.count() >= BOARD_ATTACHMENT_MAX_COUNT:
+        upload.delete()
+        raise ApiError(f"첨부파일은 {BOARD_ATTACHMENT_MAX_COUNT}개까지 등록할 수 있습니다.")
+    storage = BoardAttachment._meta.get_field("file").storage
+    attachment = BoardAttachment(post=post, name=upload.name, mime_type=upload.mime_type, size=upload.size)
+    final_name = BoardAttachment._meta.get_field("file").generate_filename(attachment, upload.name)
+    final_path = storage.path(final_name)
+    os.makedirs(os.path.dirname(final_path), exist_ok=True)
+    shutil.move(storage.path(upload.part_name), final_path)
+    attachment.file.name = final_name
+    attachment.save()
+    upload.delete()
+    return JsonResponse(board_attachment_data(attachment), status=201)
 
 
 @endpoint(["GET", "POST"])

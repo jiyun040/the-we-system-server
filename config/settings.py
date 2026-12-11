@@ -179,6 +179,8 @@ MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 # 로그인·권한 확인을 거쳐서만 내려주는 파일. nginx /media/로 공개하지 않는다.
 PRIVATE_MEDIA_ROOT = Path(os.getenv("PRIVATE_MEDIA_ROOT", BASE_DIR / "private-media"))
+# nginx internal location 경로(예: /_private-media/). 설정하면 큰 파일을 nginx가 직접 보낸다.
+PRIVATE_MEDIA_ACCEL_REDIRECT = os.getenv("PRIVATE_MEDIA_ACCEL_REDIRECT", "")
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CORS_ALLOWED_ORIGINS = env_list(

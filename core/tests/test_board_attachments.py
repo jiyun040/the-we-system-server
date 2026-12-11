@@ -10,7 +10,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 
-from core.models import BoardAttachment, BoardPost, Department, SharedRoom, User
+from core.models import BoardAttachment, BoardAttachmentUpload, BoardPost, Department, SharedRoom, User
 
 
 @override_settings(DEV_ALLOW_ANONYMOUS=False)
@@ -119,7 +119,7 @@ class BoardAttachmentTests(TestCase):
         self.assertIn("10개", over_count.json()["error"]["message"])
 
         other = self.create_post(headers)
-        with mock.patch("core.views_collaboration.BOARD_ATTACHMENT_MAX_BYTES", 4):
+        with mock.patch("core.views_collaboration.BOARD_MULTIPART_MAX_BYTES", 4):
             too_large = self.upload(headers, other["id"], content=b"12345")
         self.assertEqual(too_large.status_code, 400)
         self.assertIn("100MB", too_large.json()["error"]["message"])
@@ -215,3 +215,141 @@ class BoardAttachmentTests(TestCase):
         post.refresh_from_db()
         self.assertFalse(BoardAttachment.objects.filter(post=post).exists())
         self.assertEqual([item["name"] for item in post.attachments], ["깨진.txt", "기존.txt"])
+
+
+    # ---- 나눠 올리기(최대 1GB) ----
+
+    def start_upload(self, headers, post_id, size, name="도면.zip"):
+        return self.client.post(
+            f"/api/v1/board/posts/{post_id}/uploads",
+            data=json.dumps({"name": name, "mimeType": "application/zip", "size": size}),
+            content_type="application/json",
+            **headers,
+        )
+
+    def put_chunk(self, headers, upload_id, offset, content):
+        return self.client.put(
+            f"/api/v1/board/uploads/{upload_id}?offset={offset}",
+            data=content,
+            content_type="application/octet-stream",
+            **headers,
+        )
+
+    def test_chunked_upload_assembles_file_and_skips_resent_chunk(self):
+        headers = self.login("edu_teacher")
+        post = self.create_post(headers)
+        started = self.start_upload(headers, post["id"], 10)
+        self.assertEqual(started.status_code, 201, started.content)
+        self.assertEqual(started.json()["chunkSize"], 8 * 1024 * 1024)
+        upload_id = started.json()["uploadId"]
+
+        self.assertEqual(self.put_chunk(headers, upload_id, 0, b"012345").json()["received"], 6)
+        # 응답을 못 받아 같은 조각을 다시 보내도 중복으로 붙지 않는다.
+        self.assertEqual(self.put_chunk(headers, upload_id, 0, b"012345").json()["received"], 6)
+        mismatch = self.put_chunk(headers, upload_id, 8, b"89")
+        self.assertEqual(mismatch.status_code, 409)
+        self.assertEqual(mismatch.json()["received"], 6)
+
+        early = self.client.post(f"/api/v1/board/uploads/{upload_id}/complete", **headers)
+        self.assertEqual(early.status_code, 400)
+
+        self.assertEqual(self.put_chunk(headers, upload_id, 6, b"6789").json()["received"], 10)
+        part = Path(self._media.name) / "board-uploads" / f"{upload_id}.part"
+        self.assertTrue(part.exists())
+
+        completed = self.client.post(f"/api/v1/board/uploads/{upload_id}/complete", **headers)
+        self.assertEqual(completed.status_code, 201, completed.content)
+        self.assertEqual(completed.json()["name"], "도면.zip")
+        self.assertEqual(completed.json()["size"], 10)
+        self.assertFalse(part.exists())
+        self.assertFalse(BoardAttachmentUpload.objects.exists())
+        stored = BoardAttachment.objects.get()
+        with stored.file.open("rb") as source:
+            self.assertEqual(source.read(), b"0123456789")
+
+    def test_chunked_upload_allows_1gb_and_rejects_larger_files(self):
+        headers = self.login("edu_teacher")
+        post = self.create_post(headers)
+        self.assertEqual(self.start_upload(headers, post["id"], 1024 * 1024 * 1024).status_code, 201)
+        too_large = self.start_upload(headers, post["id"], 1024 * 1024 * 1024 + 1)
+        self.assertEqual(too_large.status_code, 400)
+        self.assertIn("1GB", too_large.json()["error"]["message"])
+
+    def test_chunked_upload_is_limited_to_author_and_ten_files(self):
+        headers = self.login("edu_teacher")
+        post = self.create_post(headers)
+        self.room.members.add(self.outsider)
+        member = self.login("board-outsider")
+        self.assertEqual(self.start_upload(member, post["id"], 3).status_code, 403)
+
+        upload_id = self.start_upload(headers, post["id"], 3).json()["uploadId"]
+        self.assertEqual(self.put_chunk(member, upload_id, 0, b"abc").status_code, 404)
+
+        for index in range(10):
+            self.upload(headers, post["id"], name=f"{index}.pdf")
+        over = self.start_upload(headers, post["id"], 3)
+        self.assertEqual(over.status_code, 400)
+        self.assertIn("10개", over.json()["error"]["message"])
+
+    def test_deleting_post_removes_unfinished_upload_part(self):
+        headers = self.login("edu_teacher")
+        post = self.create_post(headers)
+        upload_id = self.start_upload(headers, post["id"], 10).json()["uploadId"]
+        self.put_chunk(headers, upload_id, 0, b"01234")
+        part = Path(self._media.name) / "board-uploads" / f"{upload_id}.part"
+        self.assertTrue(part.exists())
+
+        self.client.delete(f"/api/v1/board/posts/{post['id']}", **headers)
+
+        self.assertFalse(part.exists())
+
+    # ---- 브라우저 직접 다운로드 ----
+
+    def download_link(self, headers, attachment_id):
+        return self.client.post(f"/api/v1/board/attachments/{attachment_id}/download-link", **headers)
+
+    def test_download_link_works_without_login_header_for_visible_users_only(self):
+        headers = self.login("edu_teacher")
+        post = self.create_post(headers)
+        attachment_id = self.upload(headers, post["id"]).json()["id"]
+
+        link = self.download_link(headers, attachment_id)
+        self.assertEqual(link.status_code, 200, link.content)
+        url = link.json()["url"]
+        self.assertTrue(url.startswith(f"/board/attachments/{attachment_id}/file?token="))
+
+        downloaded = self.client.get(f"/api/v1{url}")
+        self.assertEqual(downloaded.status_code, 200)
+        self.assertEqual(b"".join(downloaded.streaming_content), b"pdf-bytes")
+        self.assertIn("attachment", downloaded["Content-Disposition"])
+
+        outsider = self.login("board-outsider")
+        self.assertEqual(self.download_link(outsider, attachment_id).status_code, 404)
+
+    def test_download_link_is_bound_to_attachment_and_expires(self):
+        headers = self.login("edu_teacher")
+        post = self.create_post(headers)
+        first = self.upload(headers, post["id"]).json()["id"]
+        second = self.upload(headers, post["id"], name="b.pdf").json()["id"]
+        token_url = self.download_link(headers, first).json()["url"]
+        token = token_url.split("token=", 1)[1]
+
+        self.assertEqual(self.client.get(f"/api/v1/board/attachments/{second}/file?token={token}").status_code, 403)
+        self.assertEqual(self.client.get(f"/api/v1/board/attachments/{first}/file?token=bad").status_code, 403)
+        with mock.patch("core.views_collaboration.BOARD_DOWNLOAD_LINK_MAX_AGE", -1):
+            self.assertEqual(self.client.get(f"/api/v1{token_url}").status_code, 403)
+
+    def test_nginx_sends_file_when_accel_redirect_is_configured(self):
+        headers = self.login("edu_teacher")
+        post = self.create_post(headers)
+        attachment_id = self.upload(headers, post["id"]).json()["id"]
+        stored = BoardAttachment.objects.get(pk=attachment_id)
+
+        with override_settings(PRIVATE_MEDIA_ACCEL_REDIRECT="/_private-media/"):
+            response = self.client.get(f"/api/v1/board/attachments/{attachment_id}", **headers)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["X-Accel-Redirect"], f"/_private-media/{stored.file.name}")
+        self.assertEqual(response.content, b"")
+        self.assertIn("attachment", response["Content-Disposition"])
+        self.assertEqual(response["Content-Type"], "application/pdf")

@@ -360,6 +360,31 @@ def delete_board_attachment_file(sender, instance, **kwargs):
         instance.file.delete(save=False)
 
 
+class BoardAttachmentUpload(models.Model):
+    """나눠서 올리는 중인 첨부파일. 조각은 private-media/board-uploads/<id>.part에 이어 붙인다."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    post = models.ForeignKey(BoardPost, on_delete=models.CASCADE, related_name="attachment_uploads")
+    created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name="board_attachment_uploads")
+    name = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=120, default="application/octet-stream")
+    size = models.PositiveBigIntegerField()
+    received = models.PositiveBigIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @property
+    def part_name(self):
+        return f"board-uploads/{self.pk}.part"
+
+
+@receiver(post_delete, sender=BoardAttachmentUpload)
+def delete_board_attachment_upload_part(sender, instance, **kwargs):
+    storage = private_media_storage()
+    if storage.exists(instance.part_name):
+        storage.delete(instance.part_name)
+
+
 class AttendanceRecord(models.Model):
     year = models.PositiveSmallIntegerField()
     month = models.PositiveSmallIntegerField()
