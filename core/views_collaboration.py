@@ -6,11 +6,13 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import timedelta
 
-from django.http import HttpResponse, JsonResponse
-from django.db.models import Q
+from django.core.files.base import ContentFile
+from django.db import transaction
+from django.db.models import Prefetch, Q
+from django.http import FileResponse, HttpResponse, JsonResponse
 
 from .api import ApiError, endpoint, parse_json, require_fields
-from .models import BoardPost, Department, LeaveRequest, SharedCalendarEvent, SharedRoom, User
+from .models import BoardAttachment, BoardPost, Department, LeaveRequest, SharedCalendarEvent, SharedRoom, User
 from .parsing import parse_iso_date
 from .views_leave import works_saturday
 from .views_push import notify_users
@@ -149,6 +151,26 @@ def calendar_event_detail(request, event_id):
     return JsonResponse(calendar_data(event))
 
 
+BOARD_ATTACHMENT_MAX_COUNT = 10
+BOARD_ATTACHMENT_MAX_BYTES = 100 * 1024 * 1024
+LEGACY_BOARD_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
+
+
+def board_attachment_data(attachment):
+    return {
+        "id": str(attachment.pk),
+        "name": attachment.name,
+        "mimeType": attachment.mime_type,
+        "size": attachment.size,
+    }
+
+
+def board_posts_with_attachments(queryset):
+    return queryset.prefetch_related(
+        Prefetch("attachment_files", queryset=BoardAttachment.objects.order_by("id"))
+    )
+
+
 def board_data(post):
     return {
         "id": str(post.pk),
@@ -157,7 +179,7 @@ def board_data(post):
         "department": post.department.name if post.department else "",
         "authorId": post.author.username,
         "authorName": post.author.display_name,
-        "attachments": post.attachments,
+        "attachments": [board_attachment_data(item) for item in post.attachment_files.all()],
         "createdAt": post.created_at.isoformat(),
         "updatedAt": post.updated_at.isoformat(),
         "roomId": post.room_id,
@@ -175,29 +197,64 @@ def board_fields(data, include_user_ids=True):
     department = Department.objects.filter(name=department_name).first() if department_name else None
     if department_name and department is None:
         raise ApiError("부서를 찾을 수 없습니다.")
-    raw_attachments = data.get("attachments") or []
-    if not isinstance(raw_attachments, list) or len(raw_attachments) > 5:
-        raise ApiError("첨부파일은 5개까지 등록할 수 있습니다.")
-    attachments = []
-    for item in raw_attachments:
-        if not isinstance(item, dict):
-            raise ApiError("첨부파일 형식을 확인해 주세요.")
-        name = str(item.get("name") or "").strip()[:255]
-        encoded = str(item.get("base64Data") or "")
-        try:
-            decoded = base64.b64decode(encoded, validate=True)
-        except (ValueError, base64.binascii.Error) as exc:
-            raise ApiError("첨부파일을 읽을 수 없습니다.") from exc
-        if not name or not decoded or len(decoded) > 10 * 1024 * 1024:
-            raise ApiError("첨부파일은 각 10MB 이하로 등록해 주세요.")
-        attachments.append({"name": name, "base64Data": encoded, "mimeType": str(item.get("mimeType") or "application/octet-stream")[:120]})
-    fields = {"title": title, "content": content, "department": department, "attachments": attachments}
+    fields = {"title": title, "content": content, "department": department}
     if include_user_ids or "userIds" in data:
         raw_user_ids = data.get("userIds") or []
         if not isinstance(raw_user_ids, list):
             raise ApiError("userIds는 배열이어야 합니다.")
         fields["user_ids"] = [str(value).strip() for value in raw_user_ids if str(value).strip()]
     return fields
+
+
+def legacy_board_attachments(data):
+    """이전 앱이 JSON에 base64로 보낸 첨부를 읽는다.
+
+    반환값: (새로 저장할 파일 목록, base64 없이 이름만 보낸 기존 첨부 이름 집합)
+    """
+    raw_attachments = data.get("attachments") or []
+    if not isinstance(raw_attachments, list) or len(raw_attachments) > BOARD_ATTACHMENT_MAX_COUNT:
+        raise ApiError(f"첨부파일은 {BOARD_ATTACHMENT_MAX_COUNT}개까지 등록할 수 있습니다.")
+    new_files = []
+    kept_names = set()
+    for item in raw_attachments:
+        if not isinstance(item, dict):
+            raise ApiError("첨부파일 형식을 확인해 주세요.")
+        name = str(item.get("name") or "").strip()[:255]
+        encoded = str(item.get("base64Data") or "")
+        if not encoded:
+            if name:
+                kept_names.add(name)
+            continue
+        try:
+            decoded = base64.b64decode(encoded, validate=True)
+        except (ValueError, base64.binascii.Error) as exc:
+            raise ApiError("첨부파일을 읽을 수 없습니다.") from exc
+        if not name or not decoded or len(decoded) > LEGACY_BOARD_ATTACHMENT_MAX_BYTES:
+            raise ApiError("첨부파일은 각 10MB 이하로 등록해 주세요.")
+        mime_type = str(item.get("mimeType") or "application/octet-stream")[:120]
+        new_files.append((name, mime_type, decoded))
+    return new_files, kept_names
+
+
+def save_board_attachment(post, name, mime_type, content):
+    attachment = BoardAttachment(post=post, name=name, mime_type=mime_type, size=content.size)
+    attachment.file.save(name, content, save=False)
+    attachment.save()
+    return attachment
+
+
+def board_post_visible_to(user, post):
+    if board_can_view_all(user):
+        return True
+    if post.room_id:
+        room = post.room
+        return room.creator_id == user.pk or room.members.filter(pk=user.pk).exists()
+    return (
+        post.author_id == user.pk
+        or user.username in (post.user_ids or [])
+        or post.department_id is None
+        or post.department_id == user.department_id
+    )
 
 
 def board_can_view_all(user):
@@ -207,7 +264,9 @@ def board_can_view_all(user):
 @endpoint(["GET", "POST"])
 def board_posts(request):
     if request.method == "GET":
-        rows = BoardPost.objects.select_related("author", "department", "room")
+        rows = board_posts_with_attachments(
+            BoardPost.objects.select_related("author", "department", "room")
+        )
         room_id = request.GET.get("roomId")
         if room_id:
             room_query = SharedRoom.objects.filter(pk=room_id)
@@ -239,7 +298,12 @@ def board_posts(request):
         room = room_query.first()
         if room is None:
             raise ApiError("자료공유 방에 접근할 수 없습니다.", status=403)
-    post = BoardPost.objects.create(author=request.api_user, room=room, **board_fields(data, include_user_ids=True))
+    fields = board_fields(data, include_user_ids=True)
+    legacy_files, _ = legacy_board_attachments(data)
+    with transaction.atomic():
+        post = BoardPost.objects.create(author=request.api_user, room=room, **fields)
+        for name, mime_type, decoded in legacy_files:
+            save_board_attachment(post, name, mime_type, ContentFile(decoded))
     if room is not None:
         recipients = set(room.members.values_list("id", flat=True))
         recipients.add(room.creator_id)
@@ -255,7 +319,9 @@ def board_posts(request):
 
 @endpoint(["GET", "PATCH", "DELETE"])
 def board_post_detail(request, post_id):
-    post = BoardPost.objects.select_related("author", "department").filter(pk=post_id).first()
+    post = board_posts_with_attachments(
+        BoardPost.objects.select_related("author", "department")
+    ).filter(pk=post_id).first()
     if post is None:
         raise ApiError("게시글을 찾을 수 없습니다.", status=404, code="not_found")
     if request.method == "GET":
@@ -265,11 +331,72 @@ def board_post_detail(request, post_id):
     if request.method == "DELETE":
         post.delete()
         return HttpResponse(status=204)
-    fields = board_fields(parse_json(request), include_user_ids=False)
-    for key, value in fields.items():
-        setattr(post, key, value)
-    post.save()
+    data = parse_json(request)
+    fields = board_fields(data, include_user_ids=False)
+    with transaction.atomic():
+        for key, value in fields.items():
+            setattr(post, key, value)
+        post.save()
+        if "attachments" in data:
+            # 이전 앱 호환: 이름만 남긴 기존 첨부는 유지하고, 빠진 첨부는 지우고, base64는 새로 저장한다.
+            legacy_files, kept_names = legacy_board_attachments(data)
+            existing = list(post.attachment_files.all())
+            kept_count = sum(1 for item in existing if item.name in kept_names)
+            if kept_count + len(legacy_files) > BOARD_ATTACHMENT_MAX_COUNT:
+                raise ApiError(f"첨부파일은 {BOARD_ATTACHMENT_MAX_COUNT}개까지 등록할 수 있습니다.")
+            for item in existing:
+                if item.name not in kept_names:
+                    item.delete()
+            for name, mime_type, decoded in legacy_files:
+                save_board_attachment(post, name, mime_type, ContentFile(decoded))
+    post = board_posts_with_attachments(
+        BoardPost.objects.select_related("author", "department")
+    ).get(pk=post.pk)
     return JsonResponse(board_data(post))
+
+
+@endpoint(["POST"])
+def board_post_attachments(request, post_id):
+    post = BoardPost.objects.filter(pk=post_id).first()
+    if post is None:
+        raise ApiError("게시글을 찾을 수 없습니다.", status=404, code="not_found")
+    if post.author_id != request.api_user.pk and not request.api_user.is_staff:
+        raise ApiError("작성자만 첨부파일을 등록할 수 있습니다.", status=403, code="permission_denied")
+    uploaded = request.FILES.get("file")
+    if not uploaded:
+        raise ApiError("첨부파일을 선택해 주세요.", fields={"file": "필수 항목입니다."})
+    if uploaded.size <= 0 or uploaded.size > BOARD_ATTACHMENT_MAX_BYTES:
+        raise ApiError("첨부파일은 각 100MB 이하로 등록해 주세요.")
+    if post.attachment_files.count() >= BOARD_ATTACHMENT_MAX_COUNT:
+        raise ApiError(f"첨부파일은 {BOARD_ATTACHMENT_MAX_COUNT}개까지 등록할 수 있습니다.")
+    name = (str(request.POST.get("name") or uploaded.name or "").strip() or "첨부파일")[:255]
+    mime_type = str(
+        request.POST.get("mimeType") or uploaded.content_type or "application/octet-stream"
+    )[:120]
+    attachment = save_board_attachment(post, name, mime_type, uploaded)
+    return JsonResponse(board_attachment_data(attachment), status=201)
+
+
+@endpoint(["GET", "DELETE"])
+def board_attachment_detail(request, attachment_id):
+    attachment = BoardAttachment.objects.select_related("post", "post__room").filter(pk=attachment_id).first()
+    if attachment is None or not board_post_visible_to(request.api_user, attachment.post):
+        raise ApiError("첨부파일을 찾을 수 없습니다.", status=404, code="not_found")
+    if request.method == "DELETE":
+        if attachment.post.author_id != request.api_user.pk and not request.api_user.is_staff:
+            raise ApiError("작성자만 첨부파일을 삭제할 수 있습니다.", status=403, code="permission_denied")
+        attachment.delete()
+        return HttpResponse(status=204)
+    try:
+        source = attachment.file.open("rb")
+    except FileNotFoundError as exc:
+        raise ApiError("첨부파일을 찾을 수 없습니다.", status=404, code="not_found") from exc
+    return FileResponse(
+        source,
+        as_attachment=True,
+        filename=attachment.name,
+        content_type=attachment.mime_type,
+    )
 
 
 @endpoint(["GET", "POST"])

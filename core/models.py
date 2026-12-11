@@ -1,11 +1,16 @@
 import hashlib
 import secrets
+import uuid
 from datetime import date, timedelta
 
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import AbstractUser, UserManager
 from django.db import OperationalError, models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
+
+from .storage import private_media_storage
 
 
 def default_annual_leave_policy():
@@ -330,6 +335,29 @@ class BoardPost(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-id"]
+
+
+def board_attachment_upload_to(instance, filename):
+    # 원본 파일명은 name 필드에 두고, 저장 경로는 추측할 수 없는 이름을 쓴다.
+    return f"board-attachments/{instance.post_id}/{uuid.uuid4().hex}"
+
+
+class BoardAttachment(models.Model):
+    post = models.ForeignKey(BoardPost, on_delete=models.CASCADE, related_name="attachment_files")
+    name = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=120, default="application/octet-stream")
+    size = models.PositiveBigIntegerField(default=0)
+    file = models.FileField(upload_to=board_attachment_upload_to, storage=private_media_storage, max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
+@receiver(post_delete, sender=BoardAttachment)
+def delete_board_attachment_file(sender, instance, **kwargs):
+    if instance.file:
+        instance.file.delete(save=False)
 
 
 class AttendanceRecord(models.Model):
