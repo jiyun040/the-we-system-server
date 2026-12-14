@@ -1574,6 +1574,42 @@ class ApiFlowTests(TestCase):
         self.assertEqual(response.json()["entitlement"], (today.month - 1) * 2)
         self.assertEqual(response.json()["remaining"], (today.month - 1) * 2)
 
+    def test_manual_leave_applies_only_to_its_year(self):
+        teacher = User.objects.get(username="edu_teacher")
+        teacher.leave_requests.all().delete()
+        today = date.today()
+        teacher.hire_date = date(today.year - 3, 1, 1)
+        teacher.save(update_fields=["hire_date"])
+        admin = self.headers(self.login("edu_manager"))
+        url = "/api/v1/organization/employees/edu_teacher"
+
+        def patch(body):
+            response = self.client.patch(
+                url, data=json.dumps(body), content_type="application/json", **admin
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            return response.json()["user"]
+
+        def entitlement():
+            response = self.client.get(
+                "/api/v1/leave/summary", **self.headers(self.login("edu_teacher"))
+            )
+            return response.json()["entitlement"]
+
+        automatic = entitlement()
+        patch({
+            "annualLeaveDays": 21, "annualLeaveYear": today.year,
+            "monthlyLeaveDays": 2.5, "monthlyLeaveYear": today.year,
+        })
+        self.assertEqual(entitlement(), 23.5)
+
+        # 연도 없이 보내는 이전 버전 앱은 직접 입력값을 바꾸지 못한다.
+        self.assertEqual(patch({"annualLeaveDays": 15})["annualLeaveDays"], 21.0)
+
+        patch({"annualLeaveYear": today.year - 1, "annualLeaveDays": 21,
+               "monthlyLeaveDays": None, "monthlyLeaveYear": None})
+        self.assertEqual(entitlement(), automatic)
+
     def test_regular_user_cannot_self_approve_direct_leave(self):
         token = self.login("edu_teacher")
         response = self.client.post(

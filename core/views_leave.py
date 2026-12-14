@@ -381,17 +381,31 @@ def leave_summary(request):
         if today.day < user.hire_date.day:
             completed_months -= 1
         completed_months = max(0, completed_months)
+        manual_monthly = (
+            user.monthly_leave_days if user.monthly_leave_year == today.year else None
+        )
         if completed_months < 12:
-            entitlement = Decimal(completed_months * setting.monthly_leave_per_month)
+            entitlement = (
+                manual_monthly
+                if manual_monthly is not None
+                else Decimal(completed_months * setting.monthly_leave_per_month)
+            )
         else:
-            entitlement = Decimal(
-                str(
-                    entitlement_for_service_year(
-                        setting.annual_leave_by_year,
-                        service_year,
+            manual_annual = (
+                user.annual_leave_days if user.annual_leave_year == today.year else None
+            )
+            entitlement = (
+                manual_annual
+                if manual_annual is not None
+                else Decimal(
+                    str(
+                        entitlement_for_service_year(
+                            setting.annual_leave_by_year,
+                            service_year,
+                        )
                     )
                 )
-            )
+            ) + (manual_monthly or Decimal("0"))
     current_year_requests = user.leave_requests.filter(start_date__year=today.year)
     approved = current_year_requests.filter(status=LeaveRequest.Status.APPROVED)
     pending = current_year_requests.filter(status=LeaveRequest.Status.PENDING)

@@ -83,6 +83,9 @@ class User(AbstractUser):
         null=True,
         blank=True,
     )
+    # 관리자가 직접 입력한 연차·월차가 적용되는 연도. 비어 있으면 자동 계산한다.
+    annual_leave_year = models.PositiveSmallIntegerField(null=True, blank=True)
+    monthly_leave_year = models.PositiveSmallIntegerField(null=True, blank=True)
     leave_balance_adjustment = models.DecimalField(
         max_digits=6,
         decimal_places=1,

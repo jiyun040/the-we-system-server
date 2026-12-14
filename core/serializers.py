@@ -29,6 +29,8 @@ def user_data(user):
             if user.monthly_leave_days is not None
             else None
         ),
+        "annualLeaveYear": user.annual_leave_year,
+        "monthlyLeaveYear": user.monthly_leave_year,
         "leaveBalanceAdjustment": float(user.leave_balance_adjustment),
         "retiredAt": iso_date(user.retired_at),
         "retirementReason": user.retirement_reason,

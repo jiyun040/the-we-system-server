@@ -156,6 +156,15 @@ def parse_leave_value(data, key, *, minimum=Decimal("0")):
     return value
 
 
+def parse_leave_year(data, key):
+    value = data.get(key)
+    if value in (None, ""):
+        return None
+    if not str(value).isdigit() or not 2000 <= int(value) <= 2100:
+        raise ApiError("휴가 적용 연도를 확인해 주세요.", fields={key: "잘못된 연도입니다."})
+    return int(value)
+
+
 @endpoint(["GET", "POST"], dev_fallback=True)
 def departments(request):
     if request.method == "POST":
@@ -256,6 +265,8 @@ def employees(request):
             position=fields["position"], hire_date=hire_date,
             annual_leave_days=parse_leave_value(data, "annualLeaveDays"),
             monthly_leave_days=parse_leave_value(data, "monthlyLeaveDays"),
+            annual_leave_year=parse_leave_year(data, "annualLeaveYear"),
+            monthly_leave_year=parse_leave_year(data, "monthlyLeaveYear"),
             leave_balance_adjustment=(
                 parse_leave_value(
                     data,
@@ -360,6 +371,19 @@ def employee_detail(request, user_id):
         value = parse_leave_value(data, external, minimum=minimum)
         if internal == "leave_balance_adjustment" and value is None:
             value = Decimal("0")
+        year_field = {
+            "annualLeaveDays": "annual_leave_year",
+            "monthlyLeaveDays": "monthly_leave_year",
+        }.get(external)
+        if year_field:
+            year_key = external.replace("Days", "Year")
+            if year_key in data:
+                year = None if value is None else parse_leave_year(data, year_key)
+                setattr(user, year_field, year)
+                updated.append(year_field)
+            elif getattr(user, year_field) is not None:
+                # 연도 없이 보내는 이전 버전 앱이 직접 입력값을 덮어쓰지 않도록 한다.
+                continue
         setattr(user, internal, value)
         updated.append(internal)
     if "retiredAt" in data:
