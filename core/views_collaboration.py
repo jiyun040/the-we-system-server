@@ -332,11 +332,13 @@ def board_posts(request):
 @endpoint(["GET", "PATCH", "DELETE"])
 def board_post_detail(request, post_id):
     post = board_posts_with_attachments(
-        BoardPost.objects.select_related("author", "department")
+        BoardPost.objects.select_related("author", "department", "room")
     ).filter(pk=post_id).first()
     if post is None:
         raise ApiError("게시글을 찾을 수 없습니다.", status=404, code="not_found")
     if request.method == "GET":
+        if not board_post_visible_to(request.api_user, post):
+            raise ApiError("게시글을 볼 권한이 없습니다.", status=403, code="permission_denied")
         return JsonResponse(board_data(post))
     if post.author_id != request.api_user.pk and not request.api_user.is_staff:
         raise ApiError("작성자만 게시글을 변경할 수 있습니다.", status=403, code="permission_denied")

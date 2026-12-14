@@ -108,6 +108,72 @@ class BoardAttachmentTests(TestCase):
         self.assertEqual(self.client.get(f"/api/v1/board/attachments/{attachment_id}", **member).status_code, 200)
         self.assertEqual(self.client.delete(f"/api/v1/board/attachments/{attachment_id}", **member).status_code, 403)
 
+    def patch_post(self, headers, post_id, **data):
+        return self.client.patch(
+            f"/api/v1/board/posts/{post_id}",
+            data=json.dumps({"title": "변경", "content": "변경 내용", **data}),
+            content_type="application/json",
+            **headers,
+        )
+
+    def test_non_author_cannot_change_post_or_attachments(self):
+        headers = self.login("edu_teacher")
+        post = self.create_post(headers)
+        attachment_id = self.upload(headers, post["id"]).json()["id"]
+        self.room.members.add(self.outsider)
+        member = self.login("board-outsider")
+
+        responses = [
+            self.patch_post(member, post["id"]),
+            # 이전 앱 방식의 첨부 교체(PATCH attachments)
+            self.patch_post(member, post["id"], attachments=[]),
+            self.client.delete(f"/api/v1/board/posts/{post['id']}", **member),
+            self.upload(member, post["id"]),
+            self.start_upload(member, post["id"], 3),
+            self.client.delete(f"/api/v1/board/attachments/{attachment_id}", **member),
+        ]
+        for response in responses:
+            self.assertEqual(response.status_code, 403, response.content)
+            self.assertIn("작성자만", response.json()["error"]["message"])
+
+        stored = BoardPost.objects.get(pk=post["id"])
+        self.assertEqual((stored.title, stored.content), ("자료", "내용"))
+        self.assertEqual(list(stored.attachment_files.values_list("pk", flat=True)), [int(attachment_id)])
+        self.assertFalse(BoardAttachmentUpload.objects.exists())
+
+    def test_admin_can_change_other_users_post_and_attachments(self):
+        post = self.create_post(self.login("edu_teacher"))
+        admin = self.login("edu_manager")
+
+        self.assertEqual(self.patch_post(admin, post["id"]).status_code, 200)
+        uploaded = self.upload(admin, post["id"])
+        self.assertEqual(uploaded.status_code, 201, uploaded.content)
+        self.assertEqual(self.start_upload(admin, post["id"], 3).status_code, 201)
+        self.assertEqual(
+            self.client.delete(f"/api/v1/board/attachments/{uploaded.json()['id']}", **admin).status_code, 204
+        )
+        self.assertEqual(self.client.delete(f"/api/v1/board/posts/{post['id']}", **admin).status_code, 204)
+
+    def test_post_detail_is_limited_to_users_who_can_see_the_post(self):
+        author = self.login("edu_teacher")
+        room_post = self.create_post(author)
+        outsider = self.login("board-outsider")
+
+        def detail(post_id, headers):
+            return self.client.get(f"/api/v1/board/posts/{post_id}", **headers)
+
+        denied = detail(room_post["id"], outsider)
+        self.assertEqual(denied.status_code, 403, denied.content)
+        self.assertNotIn("content", denied.json())
+        self.assertEqual(detail(room_post["id"], author).status_code, 200)
+        self.assertEqual(detail(room_post["id"], self.login("edu_manager")).status_code, 200)
+
+        self.room.members.add(self.outsider)
+        self.assertEqual(detail(room_post["id"], outsider).status_code, 200)
+
+        public_post = self.create_post(author, roomId=None)
+        self.assertEqual(detail(public_post["id"], outsider).status_code, 200)
+
     def test_attachment_count_and_size_are_limited(self):
         headers = self.login("edu_teacher")
         post = self.create_post(headers)
