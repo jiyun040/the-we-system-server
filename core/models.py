@@ -294,6 +294,8 @@ class Notice(models.Model):
     )
     is_pinned = models.BooleanField(default=False)
     is_draft = models.BooleanField(default=False)
+    # 미개시 여부, 임시저장(is_draft)과 달리 자동 폐기 대상 아님
+    is_published = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -191,6 +191,7 @@ def notice_data(notice):
         "authorName": notice.author.display_name,
         "isPinned": notice.is_pinned,
         "isDraft": notice.is_draft,
+        "isPublished": notice.is_published and not notice.is_draft,
         "draftExpiresAt": (notice.updated_at + timedelta(days=7)).isoformat() if notice.is_draft else None,
         "attachments": [
             {"id": str(item.pk), "name": item.name, "mimeType": item.mime_type, "size": item.size}

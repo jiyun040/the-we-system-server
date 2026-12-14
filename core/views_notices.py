@@ -48,7 +48,7 @@ def visible_notices(user):
     rows = Notice.objects.select_related("author").prefetch_related("attachments")
     if can_change_admin_otp(user) or is_super_admin_account(user):
         return rows.filter(Q(is_draft=False) | Q(author=user))
-    return rows.filter(is_draft=False)
+    return rows.filter(is_draft=False, is_published=True)
 
 
 def require_notice_manager(user):
@@ -64,6 +64,13 @@ def notice_fields(data, *, notice=None):
     title = str(data.get("title", notice.title if notice else "") or "").strip()
     content = str(data.get("content", notice.content if notice else "") or "").strip()
     is_draft = data.get("isDraft", notice.is_draft if notice else False) is True
+    is_published = data.get("isPublished", notice.is_published if notice else True) is True
+    # 구버전 앱의 미개시 요청(isDraft와 isPublished=False)은 임시저장이 아닌 미개시로 처리
+    if notice and not notice.is_draft and is_draft and data.get("isPublished") is False:
+        is_draft = False
+    # 임시저장본의 게시 여부는 개시 전까지 기본값 유지
+    if is_draft:
+        is_published = True
     if len(title) > 200:
         raise ApiError(
             "공지 제목은 200자 이하로 입력해 주세요.",
@@ -76,6 +83,7 @@ def notice_fields(data, *, notice=None):
         "content": content,
         "is_pinned": data.get("isPinned", notice.is_pinned if notice else False) is True,
         "is_draft": is_draft,
+        "is_published": is_published,
     }
 
 
@@ -167,7 +175,7 @@ def notice_detail(request, notice_id):
 def notice_attachment(request, notice_id, attachment_id):
     purge_expired_drafts()
     notice = Notice.objects.filter(pk=notice_id).first()
-    if notice is None or (notice.is_draft and notice.author_id != request.api_user.id):
+    if notice is None or not visible_notices(request.api_user).filter(pk=notice.pk).exists():
         raise ApiError("첨부파일을 찾을 수 없습니다.", status=404, code="not_found")
     attachment = NoticeAttachment.objects.filter(pk=attachment_id, notice=notice).first()
     if attachment is None:
