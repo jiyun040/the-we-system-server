@@ -253,6 +253,51 @@ MONTH_FIELDS = (
 )
 
 
+# 매출관리대장 사용을 시작한 달. 이 달부터의 미청구 사용분만 다음 달로 넘긴다.
+LEDGER_START = date(2026, 1, 1)
+
+
+def _is_ended(source):
+    return source.pdam_status == "종료" or source.status == "종료"
+
+
+def _billing_history(source, month):
+    """month 이전에 청구한 월별 내역. {월: (회차, 사용 종료일)}"""
+    months = list(source.months.all())
+    billed = {item.month: (item.installment, item.end_date) for item in months if item.month < month and item.billing_date}
+    if source.billing_date and source.billing_date.replace(day=1) < month:
+        legacy_month = source.billing_date.replace(day=1)
+        if not any(item.month == legacy_month for item in months):
+            billed[legacy_month] = (source.installment, None)
+    return billed
+
+
+def _unbilled_month(source, month):
+    """month 이전 사용분 중 청구하지 않고 남은 첫 달. 없으면 None."""
+    first = max(source.start_date, LEDGER_START).replace(day=1)
+    billed = _billing_history(source, month)
+    if billed:
+        first = max(first, _month_end(max(billed)) + timedelta(days=1))
+    if first >= month or (_is_ended(source) and source.end_date and source.end_date < first):
+        return None
+    return first
+
+
+def _usage_start(source, month):
+    months = {item.month: item for item in source.months.all()}
+    billed = _billing_history(source, month)
+    billed_end = billed[max(billed)][1] if billed else None
+    pending = _unbilled_month(source, month)
+    if pending:
+        saved = months.get(pending)
+        if saved and saved.start_date:
+            return saved.start_date
+    start = billed_end + timedelta(days=1) if billed_end else (pending or month)
+    if start > _month_end(month):
+        start = month
+    return max(source.start_date, start)
+
+
 def _monthly_record(source, month):
     if getattr(source, "ledger_month", None) == month:
         return source
@@ -262,34 +307,35 @@ def _monthly_record(source, month):
     record.contract_end_date = source.end_date
     months = list(source.months.all())
     saved = next((item for item in months if item.month == month), None)
-    prior_issued = [item.installment for item in months if item.month < month and item.invoice_date]
-    if source.invoice_date and source.invoice_date.replace(day=1) < month and not any(
-        item.month == source.invoice_date.replace(day=1) for item in months
+    history = [(item.month, item.installment, bool(item.billing_date)) for item in months if item.month < month]
+    if source.billing_date and source.billing_date.replace(day=1) < month and not any(
+        item.month == source.billing_date.replace(day=1) for item in months
     ):
-        prior_issued.append(source.installment)
-    month_delta = (month.year - source.start_date.year) * 12 + month.month - source.start_date.month
-    # 계산서가 아직 발행되지 않은 현장은 1회차를 유지하고,
-    # 이전 월까지 발행된 경우 시작 월부터 경과한 회차를 적용한다.
-    next_installment = max(1, month_delta) if prior_issued else 1
-    ended = source.pdam_status == "종료" or source.status == "종료"
-    # A continuing month's usage starts the day after the prior month's billing
-    # date. Fall back to the first day of the month when no prior billing date
-    # exists.
-    prior_billing_dates = [item.billing_date for item in months if item.month < month and item.billing_date]
-    prior_billing_date = max(prior_billing_dates) if prior_billing_dates else None
-    usage_start = (prior_billing_date + timedelta(days=1)) if prior_billing_date else month
-    record.start_date = max(source.start_date, usage_start)
+        history.append((source.billing_date.replace(day=1), source.installment, True))
+    # 직전 내역을 청구했으면 다음 회차, 청구하지 않았으면 같은 회차를 유지한다.
+    next_installment = 1
+    if history:
+        _, last_installment, billed = max(history)
+        next_installment = last_installment + 1 if billed else last_installment
+    ended = _is_ended(source)
+    # 청구한 사용분은 종료일 다음 날부터, 미청구 사용분은 원래 시작일부터 이어진다.
+    record.start_date = _usage_start(source, month)
     record.end_date = min(source.end_date, _month_end(month)) if ended and source.end_date else _month_end(month)
     record.status = "종료" if ended and (not source.end_date or source.end_date <= _month_end(month)) else "진행" if source.start_date < month else "신규"
+    previous = max((item for item in months if item.month < month), key=lambda item: item.month, default=None)
+    if previous and not saved:
+        record.note, record.invoice_issuer = previous.note, previous.invoice_issuer
     if saved:
         for field in MONTH_FIELDS:
             if field not in {"start_date", "end_date", "status"}:
                 setattr(record, field, getattr(saved, field))
         record.start_date = saved.start_date or record.start_date
-        record.end_date = min(saved.end_date, record.end_date) if saved.end_date else record.end_date
+        record.end_date = saved.end_date or record.end_date
+        if ended and source.end_date:
+            record.end_date = min(record.end_date, source.end_date)
         if saved.status == "종료" and record.status != "종료":
             record.status = "종료"
-        if not saved.invoice_date:
+        if not saved.billing_date:
             record.installment = next_installment
     elif months or (source.billing_date and source.billing_date.replace(day=1) != month):
         record.billing_date = record.invoice_date = record.deposit_date = None
@@ -326,10 +372,17 @@ def _records_for_month(month, query="", status=""):
     # A month is visible only while the PDAM usage period overlaps that month.
     # Monthly rows preserve accounting fields for that period, but must not
     # resurrect a project after it ended (or before it started).
+    # 사용이 끝났어도 청구하지 않은 현장은 다음 달로 넘긴다.
+    carried = [
+        item.pk for item in SalesLedgerRecord.objects.filter(
+            source_deleted=False, end_date__gte=LEDGER_START, end_date__lt=month
+        ).prefetch_related("months")
+        if _unbilled_month(item, month)
+    ]
     records = SalesLedgerRecord.objects.filter(
         source_deleted=False, start_date__lte=_month_end(month)
     ).filter(
-        Q(end_date__isnull=True) | Q(end_date__gte=month)
+        Q(end_date__isnull=True) | Q(end_date__gte=month) | Q(pk__in=carried)
     ).exclude(contractor__iregex=r"^\s*본사\s*test\s*$").distinct()
     if query:
         records = records.filter(Q(project_name__icontains=query) | Q(contractor__icontains=query) | Q(partner__icontains=query))
@@ -413,7 +466,9 @@ def ledger_detail(request, record_id):
     month = _parse_month(data["month"]) if data.get("month") else None
     source_record = record
     if month:
-        if record.start_date > _month_end(month) or (record.end_date and record.end_date < month):
+        if record.start_date > _month_end(month) or (
+            record.end_date and record.end_date < month and not _unbilled_month(record, month)
+        ):
             raise ApiError("해당 월의 사용 항목이 아닙니다.")
         record = _monthly_record(record, month)
     category = str(data.get("category", record.category)).strip()
@@ -463,8 +518,8 @@ def ledger_detail(request, record_id):
         if month:
             for field, key in [("start_date", "startDate"), ("end_date", "endDate")]:
                 value = _to_date(data.get(key)) if key in data else getattr(record, field)
-                if value is None or not month <= value <= _month_end(month):
-                    raise ApiError("사용일은 선택한 월 안의 날짜여야 합니다.")
+                if value is None:
+                    raise ApiError("사용일을 입력해 주세요.")
                 setattr(record, field, value)
             if record.end_date < record.start_date:
                 raise ApiError("사용 종료일은 시작일 이후여야 합니다.")

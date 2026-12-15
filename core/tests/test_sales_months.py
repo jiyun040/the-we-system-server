@@ -24,6 +24,9 @@ class SalesMonthTests(TestCase):
         )
 
     def test_active_contract_only_displays_selected_month(self):
+        for month, last_day in ((8, 31), (9, 30)):
+            SalesLedgerMonth.objects.create(record=self.record, month=date(2026, month, 1),
+                billing_date=date(2026, month, 25), end_date=date(2026, month, last_day))
         data = _data(self.record, date(2026, 10, 1))
         self.assertEqual((data['startDate'], data['endDate']), ('2026-10-01', '2026-10-31'))
         self.assertEqual((data['contractStartDate'], data['contractEndDate']), ('2026-08-10', '2026-12-15'))
@@ -39,6 +42,8 @@ class SalesMonthTests(TestCase):
         self.assertEqual(_data(self.record, date(2026, 10, 1))['endDate'], '2026-10-17')
         self.assertEqual(_data(self.record, date(2026, 9, 1))['status'], '진행')
         self.assertEqual(_data(self.record, date(2026, 9, 1))['endDate'], '2026-09-30')
+        self.assertTrue(_records_for_month(date(2026, 11, 1)).exists())
+        SalesLedgerMonth.objects.create(record=self.record, month=date(2026, 10, 1), billing_date=date(2026, 10, 23))
         self.assertFalse(_records_for_month(date(2026, 11, 1)).exists())
 
     def test_billing_next_month_preserves_previous_bill_and_contract(self):
@@ -78,16 +83,16 @@ class SalesMonthTests(TestCase):
         })
         self.assertEqual(response.status_code, 400)
 
-    def test_next_installment_advances_only_after_invoice_is_saved(self):
+    def test_next_installment_advances_only_after_billing_is_saved(self):
         url = f'/api/v1/sales/ledger/{self.record.pk}'
         self.assertEqual(_data(self.record, date(2026, 10, 1))['installment'], 1)
         response = self.client.patch(url, data=json.dumps({
-            'month': '2026-09', 'billingDate': '2026-09-20',
+            'month': '2026-09', 'invoiceDate': '2026-09-25',
         }), content_type='application/json')
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(_data(self.record, date(2026, 10, 1))['installment'], 1)
         response = self.client.patch(url, data=json.dumps({
-            'month': '2026-09', 'invoiceDate': '2026-09-25',
+            'month': '2026-09', 'billingDate': '2026-09-20',
         }), content_type='application/json')
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(_data(self.record, date(2026, 10, 1))['installment'], 2)
@@ -100,9 +105,14 @@ class SalesMonthTests(TestCase):
             'month': '2026-10', 'invoiceDate': '2026-10-28',
         }), content_type='application/json')
         self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(_data(self.record, date(2026, 11, 1))['installment'], 2)
+        response = self.client.patch(url, data=json.dumps({
+            'month': '2026-10', 'billingDate': '2026-10-23',
+        }), content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(_data(self.record, date(2026, 11, 1))['installment'], 3)
 
-    def test_search_includes_note_for_selected_month_only(self):
+    def test_search_includes_note_carried_from_previous_month(self):
         url = f'/api/v1/sales/ledger/{self.record.pk}'
         response = self.client.patch(url, data=json.dumps({
             'month': '2026-09', 'note': '특별 네고 적용',
@@ -111,11 +121,48 @@ class SalesMonthTests(TestCase):
         september = self.client.get('/api/v1/sales/ledger', {'month': '2026-09', 'q': '네고'}).json()
         october = self.client.get('/api/v1/sales/ledger', {'month': '2026-10', 'q': '네고'}).json()
         self.assertEqual(len(september['items']), 1)
-        self.assertEqual(october['items'], [])
+        self.assertEqual(len(october['items']), 1)
+        august = self.client.get('/api/v1/sales/ledger', {'month': '2026-08', 'q': '네고'}).json()
+        self.assertEqual(august['items'], [])
+
+    def test_note_and_issuer_carry_over_until_changed(self):
+        url = f'/api/v1/sales/ledger/{self.record.pk}'
+        self.client.patch(url, data=json.dumps({
+            'month': '2026-09', 'note': '내역서-본사', 'invoiceIssuer': '시공사',
+        }), content_type='application/json')
+        november = _data(self.record, date(2026, 11, 1))
+        self.assertEqual((november['note'], november['invoiceIssuer']), ('내역서-본사', '시공사'))
+        self.client.patch(url, data=json.dumps({'month': '2026-10', 'note': ''}), content_type='application/json')
+        self.assertEqual(_data(self.record, date(2026, 11, 1))['note'], '')
+
+    def test_unbilled_usage_carries_start_date_and_can_be_saved(self):
+        url = f'/api/v1/sales/ledger/{self.record.pk}'
+        self.record.start_date = date(2026, 10, 30)
+        self.record.save()
+        november = _data(self.record, date(2026, 11, 1))
+        self.assertEqual((november['startDate'], november['endDate'], november['installment']),
+                         ('2026-10-30', '2026-11-30', 1))
+        response = self.client.patch(url, data=json.dumps({
+            'month': '2026-11', 'startDate': november['startDate'], 'endDate': '2026-11-25',
+            'billingDate': '2026-11-20',
+        }), content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
+        december = _data(self.record, date(2026, 12, 1))
+        self.assertEqual((december['startDate'], december['installment']), ('2026-11-26', 2))
+
+    def test_cross_month_period_is_kept(self):
+        url = f'/api/v1/sales/ledger/{self.record.pk}'
+        response = self.client.patch(url, data=json.dumps({
+            'month': '2026-10', 'startDate': '2026-10-06', 'endDate': '2026-11-05',
+            'billingDate': '2026-10-08',
+        }), content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['endDate'], '2026-11-05')
+        self.assertEqual(_data(self.record, date(2026, 11, 1))['startDate'], '2026-11-06')
 
     def test_bad_monthly_dates_do_not_change_any_month(self):
         response = self.client.patch(f'/api/v1/sales/ledger/{self.record.pk}', data=json.dumps({
-            'month': '2026-10', 'startDate': '2026-08-01', 'supplyAmount': 42,
+            'month': '2026-10', 'startDate': '2026-10-20', 'endDate': '2026-10-01', 'supplyAmount': 42,
         }), content_type='application/json')
         self.assertEqual(response.status_code, 400)
         self.assertFalse(SalesLedgerMonth.objects.exists())
@@ -130,6 +177,8 @@ class SalesMonthTests(TestCase):
         ]:
             SalesLedgerRecord.objects.create(source_id=source_id, project_name=source_id,
                 start_date=start, end_date=end, source_deleted=deleted)
+        SalesLedgerMonth.objects.create(record=SalesLedgerRecord.objects.get(source_id='prior'),
+            month=date(2026,8,1), billing_date=date(2026,8,25))
         self.assertEqual(set(_records_for_month(date(2026,9,1)).values_list('source_id',flat=True)), {'long-contract','first','last'})
 
     def test_usage_start_controls_month_even_when_record_was_created_earlier(self):
