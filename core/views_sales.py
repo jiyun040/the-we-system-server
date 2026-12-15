@@ -361,14 +361,19 @@ def _data(record, month=None, names=None):
     names = _legal_names() if names is None else names
     if month is not None:
         record = _monthly_record(record, month)
+    # 상호 대응표는 협력사에만 적용하고 시공사명은 그대로 둔다.
+    partner = _legal_name(names, record.partner)
+    issuer = record.invoice_issuer.strip() or "협력사"
+    # 화면이 발행처를 협력사명과 비교하므로 협력사를 가리키면 함께 바꾼다.
+    if _name_key(issuer) == _name_key(record.partner) != _name_key(record.contractor):
+        issuer = partner
     return {
         "id": str(record.pk), "projectName": record.project_name,
         "month": month.strftime("%Y-%m") if month else "",
         "contractStartDate": getattr(record, "contract_start_date", record.start_date).isoformat(),
         "contractEndDate": (getattr(record, "contract_end_date", record.end_date) or "").isoformat() if getattr(record, "contract_end_date", record.end_date) else "",
         "recordDate": (record.record_date or record.start_date).isoformat(),
-        "contractor": _legal_name(names, record.contractor),
-        "partner": _legal_name(names, record.partner),
+        "contractor": record.contractor, "partner": partner,
         "elevator": record.elevator, "startDate": record.start_date.isoformat(),
         "endDate": record.end_date.isoformat() if record.end_date else "",
         "category": record.category, "billingDate": record.billing_date.isoformat() if record.billing_date else "",
@@ -378,8 +383,7 @@ def _data(record, month=None, names=None):
         "adjustmentAmount": record.adjustment_amount,
         "adjustmentReason": record.adjustment_reason,
         "status": record.status, "note": record.note,
-        # 화면이 시공사·협력사명과 비교하므로 같은 대응표를 적용한다.
-        "invoiceIssuer": _legal_name(names, record.invoice_issuer.strip() or "협력사"),
+        "invoiceIssuer": issuer,
     }
 
 
@@ -451,7 +455,7 @@ def ledger(request):
             query in value.casefold()
             for value in (
                 item.project_name, item.contractor, item.partner, item.note,
-                _legal_name(names, item.contractor), _legal_name(names, item.partner),
+                _legal_name(names, item.partner),
             )
         )]
     requested_status = request.GET.get("status", "").strip()

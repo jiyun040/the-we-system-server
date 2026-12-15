@@ -22,7 +22,7 @@ class SalesPartnerNameTests(TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()["items"]
 
-    def test_ledger_and_statement_show_legal_names_without_changing_source(self):
+    def test_only_partner_shows_legal_name_without_changing_source(self):
         SalesPartnerName.objects.create(source_name="테스트건설", legal_name="테스트건설(주)")
         SalesPartnerName.objects.create(source_name="삼창건설", legal_name="주식회사 삼창건설")
         for url in [
@@ -32,7 +32,7 @@ class SalesPartnerNameTests(TestCase):
         ]:
             with self.subTest(url=url):
                 item = self.items(url)[0]
-                self.assertEqual(item["contractor"], "테스트건설(주)")
+                self.assertEqual(item["contractor"], "테스트 건설")
                 self.assertEqual(item["partner"], "주식회사 삼창건설")
                 self.assertEqual(item["invoiceIssuer"], "주식회사 삼창건설")
         self.record.refresh_from_db()
