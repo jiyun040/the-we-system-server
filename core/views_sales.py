@@ -322,9 +322,6 @@ def _monthly_record(source, month):
     record.start_date = _usage_start(source, month)
     record.end_date = min(source.end_date, _month_end(month)) if ended and source.end_date else _month_end(month)
     record.status = "종료" if ended and (not source.end_date or source.end_date <= _month_end(month)) else "진행" if source.start_date < month else "신규"
-    previous = max((item for item in months if item.month < month), key=lambda item: item.month, default=None)
-    if previous and not saved:
-        record.note, record.invoice_issuer = previous.note, previous.invoice_issuer
     if saved:
         for field in MONTH_FIELDS:
             if field not in {"start_date", "end_date", "status"}:

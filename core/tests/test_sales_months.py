@@ -112,7 +112,7 @@ class SalesMonthTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(_data(self.record, date(2026, 11, 1))['installment'], 3)
 
-    def test_search_includes_note_carried_from_previous_month(self):
+    def test_search_includes_note_for_selected_month_only(self):
         url = f'/api/v1/sales/ledger/{self.record.pk}'
         response = self.client.patch(url, data=json.dumps({
             'month': '2026-09', 'note': '특별 네고 적용',
@@ -121,19 +121,7 @@ class SalesMonthTests(TestCase):
         september = self.client.get('/api/v1/sales/ledger', {'month': '2026-09', 'q': '네고'}).json()
         october = self.client.get('/api/v1/sales/ledger', {'month': '2026-10', 'q': '네고'}).json()
         self.assertEqual(len(september['items']), 1)
-        self.assertEqual(len(october['items']), 1)
-        august = self.client.get('/api/v1/sales/ledger', {'month': '2026-08', 'q': '네고'}).json()
-        self.assertEqual(august['items'], [])
-
-    def test_note_and_issuer_carry_over_until_changed(self):
-        url = f'/api/v1/sales/ledger/{self.record.pk}'
-        self.client.patch(url, data=json.dumps({
-            'month': '2026-09', 'note': '내역서-본사', 'invoiceIssuer': '시공사',
-        }), content_type='application/json')
-        november = _data(self.record, date(2026, 11, 1))
-        self.assertEqual((november['note'], november['invoiceIssuer']), ('내역서-본사', '시공사'))
-        self.client.patch(url, data=json.dumps({'month': '2026-10', 'note': ''}), content_type='application/json')
-        self.assertEqual(_data(self.record, date(2026, 11, 1))['note'], '')
+        self.assertEqual(october['items'], [])
 
     def test_unbilled_usage_carries_start_date_and_can_be_saved(self):
         url = f'/api/v1/sales/ledger/{self.record.pk}'
