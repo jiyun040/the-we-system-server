@@ -10,6 +10,7 @@ from .models import (
     Department,
     LeaveRequest,
     PortalSetting,
+    SalesPartnerName,
     User,
 )
 
@@ -51,3 +52,9 @@ admin.site.register(Department)
 admin.site.register(ApprovalFormTemplate)
 admin.site.register(LeaveRequest)
 admin.site.register(PortalSetting)
+
+
+@admin.register(SalesPartnerName)
+class SalesPartnerNameAdmin(admin.ModelAdmin):
+    list_display = ("source_name", "legal_name", "updated_at")
+    search_fields = ("source_name", "legal_name")

@@ -525,6 +525,24 @@ class SalesLedgerArchive(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
 
+class SalesPartnerName(models.Model):
+    """PDAM의 업체명을 사업자등록증 상호로 바꿔 보여주는 대응표.
+
+    PDAM 동기화가 원본 이름을 덮어쓰므로 저장값은 두고 응답에서만 바꾼다.
+    """
+
+    source_name = models.CharField("PDAM 업체명", max_length=120, unique=True)
+    legal_name = models.CharField("정식 상호", max_length=120)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "상호 대응"
+        verbose_name_plural = "상호 대응표"
+
+    def __str__(self):
+        return f"{self.source_name} → {self.legal_name}"
+
+
 class PortalSetting(models.Model):
     singleton_key = models.PositiveSmallIntegerField(default=1, unique=True, editable=False)
     portal_name = models.CharField(max_length=100, default="우리기술 ERP")

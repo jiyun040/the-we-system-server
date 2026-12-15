@@ -12,7 +12,7 @@ from django.http import FileResponse, JsonResponse
 from django.utils import timezone
 
 from .api import ApiError, endpoint, parse_json
-from .models import SalesLedgerArchive, SalesLedgerRecord, SalesLedgerMonth
+from .models import SalesLedgerArchive, SalesLedgerRecord, SalesLedgerMonth, SalesPartnerName
 from .pdam_sales import sales_query
 
 
@@ -342,7 +342,23 @@ def _monthly_record(source, month):
     return record
 
 
-def _data(record, month=None):
+def _name_key(value):
+    return "".join(value.split())
+
+
+def _legal_names():
+    return {
+        _name_key(source): legal
+        for source, legal in SalesPartnerName.objects.values_list("source_name", "legal_name")
+    }
+
+
+def _legal_name(names, value):
+    return names.get(_name_key(value), value)
+
+
+def _data(record, month=None, names=None):
+    names = _legal_names() if names is None else names
     if month is not None:
         record = _monthly_record(record, month)
     return {
@@ -351,7 +367,8 @@ def _data(record, month=None):
         "contractStartDate": getattr(record, "contract_start_date", record.start_date).isoformat(),
         "contractEndDate": (getattr(record, "contract_end_date", record.end_date) or "").isoformat() if getattr(record, "contract_end_date", record.end_date) else "",
         "recordDate": (record.record_date or record.start_date).isoformat(),
-        "contractor": record.contractor, "partner": record.partner,
+        "contractor": _legal_name(names, record.contractor),
+        "partner": _legal_name(names, record.partner),
         "elevator": record.elevator, "startDate": record.start_date.isoformat(),
         "endDate": record.end_date.isoformat() if record.end_date else "",
         "category": record.category, "billingDate": record.billing_date.isoformat() if record.billing_date else "",
@@ -361,7 +378,8 @@ def _data(record, month=None):
         "adjustmentAmount": record.adjustment_amount,
         "adjustmentReason": record.adjustment_reason,
         "status": record.status, "note": record.note,
-        "invoiceIssuer": record.invoice_issuer.strip() or "협력사",
+        # 화면이 시공사·협력사명과 비교하므로 같은 대응표를 적용한다.
+        "invoiceIssuer": _legal_name(names, record.invoice_issuer.strip() or "협력사"),
     }
 
 
@@ -426,11 +444,15 @@ def ledger(request):
     month = _parse_month(request.GET.get("month"))
     records = list(_records_for_month(month))
     records = [_monthly_record(item, month) for item in records]
+    names = _legal_names()
     query = request.GET.get("q", "").strip().casefold()
     if query:
         records = [item for item in records if any(
             query in value.casefold()
-            for value in (item.project_name, item.contractor, item.partner, item.note)
+            for value in (
+                item.project_name, item.contractor, item.partner, item.note,
+                _legal_name(names, item.contractor), _legal_name(names, item.partner),
+            )
         )]
     requested_status = request.GET.get("status", "").strip()
     if requested_status:
@@ -438,7 +460,7 @@ def ledger(request):
     records.sort(key=lambda item: (item.category == "가맹", item.project_name, item.elevator))
     billed = [item for item in records if item.billing_date]
     unpaid = [item for item in billed if not item.deposit_date]
-    return JsonResponse({"items": [_data(item, month) for item in records], "summary": {
+    return JsonResponse({"items": [_data(item, month, names) for item in records], "summary": {
         "supplyAmount": sum(item.supply_amount for item in records), "billCount": len(billed),
         "unbilledCount": len(records) - len(billed),
         "unissuedInvoiceCount": sum(1 for item in billed if not item.invoice_date),
@@ -555,8 +577,9 @@ def statements(request):
     else:
         items = _records_for_month(month).filter(project_name=project_name)
     result = []
+    names = _legal_names()
     for item in items:
-        payload = _data(item, month)
+        payload = _data(item, month, names)
         if start_date:
             payload["startDate"] = max(item.start_date, start_date).isoformat()
             payload["endDate"] = min(item.end_date or end_date, end_date).isoformat()
