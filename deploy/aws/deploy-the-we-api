@@ -11,6 +11,21 @@ if ! flock -n 9; then
 fi
 
 cd "$APP_DIR"
+
+# 자동 반영되지 않는 설치본이 저장소와 다르면 journal에 오류(<3>)로 남긴다. 배포는 계속한다.
+warn_if_drifted() {
+  local installed="$1" name="$2"
+  if [[ -e "$installed" ]] && ! cmp -s "$installed" "$APP_DIR/deploy/aws/$name"; then
+    echo "<3>Installed file differs from repository, reinstall manually: $installed (deploy/aws/$name)" >&2
+  fi
+}
+
+warn_if_drifted /usr/local/sbin/deploy-the-we-api deploy-the-we-api-launcher
+for unit in the-we-api.service the-we-api-deploy.service the-we-api-deploy.timer \
+  the-we-api-sync.service the-we-api-sync.timer; do
+  warn_if_drifted "/etc/systemd/system/$unit" "$unit"
+done
+
 git fetch --prune origin main
 
 current_commit="$(git rev-parse HEAD)"

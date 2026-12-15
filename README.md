@@ -68,3 +68,29 @@ ERP는 `source_id`, `project_name`, `contractor`, `partner`, `elevator`,
 4. 프런트엔드 배포 후 매출관리대장의 월을 다시 조회하고 엑셀 재다운로드.
 
 PDAM에서는 SELECT만 수행하며 ERP의 동기화 데이터 및 월별 청구만 저장합니다.
+
+## API 자동 배포 (EC2)
+
+`the-we-api-deploy.timer`가 1분마다 `/usr/local/sbin/deploy-the-we-api`(실행기)를
+실행합니다. 실행기는 `origin/main`을 받아 병합한 뒤 저장소의
+`deploy/aws/deploy-the-we-api`를 실행하므로, 배포 절차 변경은 push만으로
+반영됩니다.
+
+실행기(`deploy/aws/deploy-the-we-api-launcher`)를 처음 적용하거나 수정한 경우에는
+서버에 해당 커밋이 반영된 뒤 직접 설치합니다.
+
+```bash
+sudo install -o root -g root -m 755 /home/ubuntu/the-we-system-server/deploy/aws/deploy-the-we-api-launcher /usr/local/sbin/deploy-the-we-api
+```
+
+실행기나 `/etc/systemd/system`의 유닛 파일이 저장소와 다르면 배포 로그에 오류로
+남습니다. 별도 알림은 없으므로 다음 명령으로 확인합니다.
+
+```bash
+journalctl -u the-we-api-deploy -p err --since today
+```
+
+- 저장소의 배포 스크립트는 `ubuntu` 권한으로만 실행합니다. 유닛을 `User=root`로
+  바꾸면 `main`에 push하는 것만으로 root 명령이 실행됩니다.
+- 유닛 파일은 자동 설치하지 않습니다. 검토 후 직접 복사하고
+  `sudo systemctl daemon-reload`를 실행합니다.

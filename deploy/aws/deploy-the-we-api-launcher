@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# /usr/local/sbin/deploy-the-we-api 로 설치하는 실행기.
+# 이 파일만 설치본이며, 배포 로직은 저장소의 deploy/aws/deploy-the-we-api 를 실행한다.
+# 저장소 스크립트가 깨져도 수정본을 받을 수 있도록 fetch·병합을 먼저 한다.
+set -Eeuo pipefail
+
+readonly APP_DIR="/home/ubuntu/the-we-system-server"
+
+exec 9>"/tmp/the-we-api-deploy.lock"
+if ! flock -n 9; then
+  echo "Another deployment is already running." >&2
+  exit 1
+fi
+
+cd "$APP_DIR"
+git fetch --prune origin main
+
+if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
+  if ! git diff --quiet || ! git diff --cached --quiet; then
+    echo "Tracked server files have local changes; deployment stopped." >&2
+    exit 1
+  fi
+  git merge --ff-only FETCH_HEAD
+fi
+
+exec bash "$APP_DIR/deploy/aws/deploy-the-we-api"
