@@ -24,6 +24,7 @@ urlpatterns = [
     path("sales/ledger/archives/<int:year>", views_sales.ledger_archive_download, name="sales-ledger-archive-download"),
     path("sales/ledger/<int:record_id>", views_sales.ledger_detail, name="sales-ledger-detail"),
     path("sales/statements", views_sales.statements, name="sales-statements"),
+    path("sales/partner-names", views_sales.partner_names, name="sales-partner-names"),
     path("bootstrap", views_bootstrap.bootstrap, name="bootstrap"),
     path("attendance/monthly", views_attendance.monthly_attendance, name="attendance-monthly"),
     path("attendance/archives", views_attendance.attendance_archives, name="attendance-archives"),

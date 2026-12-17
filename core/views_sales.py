@@ -365,7 +365,11 @@ def _data(record, month=None, names=None):
     partner = _legal_name(names, record.partner)
     issuer = record.invoice_issuer.strip() or "협력사"
     # 화면이 발행처를 협력사명과 비교하므로 협력사를 가리키면 함께 바꾼다.
-    if _name_key(issuer) == _name_key(record.partner) != _name_key(record.contractor):
+    # 상호를 다시 고치기 전에 저장된 발행처 이름도 대응표를 따라 협력사로 본다.
+    if _name_key(issuer) != _name_key(record.contractor) and (
+        _name_key(issuer) == _name_key(record.partner)
+        or _name_key(_legal_name(names, issuer)) == _name_key(partner)
+    ):
         issuer = partner
     return {
         "id": str(record.pk), "projectName": record.project_name,
@@ -555,6 +559,37 @@ def ledger_detail(request, record_id):
         else:
             record.save()
     return JsonResponse(_data(record, month))
+
+
+@endpoint(["POST"])
+def partner_names(request):
+    """화면에 보이는 협력사명을 앞으로 사용할 상호로 저장한다."""
+    data = parse_json(request)
+    values = {}
+    for field in ("currentName", "legalName"):
+        value = data.get(field)
+        if not isinstance(value, str) or not value.strip() or len(value.strip()) > 120:
+            raise ApiError("상호는 1자 이상 120자 이내로 입력해 주세요.", fields={field: "1~120자 문자열이어야 합니다."})
+        values[field] = value.strip()
+    current_key, legal = _name_key(values["currentName"]), values["legalName"]
+    names = _legal_names()
+    partners = SalesLedgerRecord.objects.values_list("partner", flat=True).distinct()
+    if not any(
+        current_key in (_name_key(partner), _name_key(_legal_name(names, partner)))
+        for partner in partners
+    ):
+        raise ApiError("등록된 협력사를 찾을 수 없습니다.", status=404, code="not_found")
+    with transaction.atomic():
+        has_current = False
+        for row in SalesPartnerName.objects.all():
+            is_current = _name_key(row.source_name) == current_key
+            has_current = has_current or is_current
+            if is_current or _name_key(row.legal_name) == current_key:
+                row.legal_name = legal
+                row.save(update_fields=["legal_name", "updated_at"])
+        if not has_current:
+            SalesPartnerName.objects.create(source_name=values["currentName"], legal_name=legal)
+    return JsonResponse({"partner": legal})
 
 
 @endpoint(["GET"])
